@@ -1,0 +1,189 @@
+rules_version = '2';
+
+// Règles de sécurité : chaque utilisateur ne lit et n'écrit que ce que son rôle autorise.
+// Les effets sensibles (stock, coût moyen, validation des demandes, création de comptes)
+// sont appliqués uniquement par les Cloud Functions, qui ne passent pas par ces règles.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Fonctions utilitaires ----------
+    function signedIn() { return request.auth != null; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function active() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && me().active == true; }
+    // Le super admin agit dans le rôle (et la boutique) qu'il a choisi : viewRole / viewShopId.
+    function isAdmin() { return active() && me().role == 'admin'; }
+    function role() { return me().role == 'admin' ? me().get('viewRole', 'admin') : me().role; }
+    function isOwner() { return active() && role() == 'owner'; }
+    function isSeller() { return active() && role() == 'seller'; }
+    function isManager() { return active() && role() == 'manager'; }
+    function isStorekeeper() { return active() && role() == 'storekeeper'; }
+    function isStockStaff() { return isManager() || isStorekeeper(); }
+    function myShop() { return me().role == 'admin' ? me().get('viewShopId', null) : me().shopId; }
+    function inMyShop(shopId) { return active() && myShop() == shopId; }
+    function hasPerm(p) { return isManager() && (me().role == 'admin' || p in me().permissions); }
+    function createdNow() { return request.resource.data.createdAt == request.time; }
+
+    // ---------- Comptes ----------
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isOwner() || isAdmin());
+      // Création, suspension et changement de rôle passent par les Cloud Functions ; le propriétaire
+      // et l'admin peuvent modifier les autorisations du gérant et les infos d'affichage.
+      // L'admin change lui-même sa vue (viewRole, viewShopId).
+      allow update: if (
+          (isOwner() || isAdmin()) && request.auth.uid != uid
+          && resource.data.role != 'admin'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['permissions', 'name', 'phone', 'shopId'])
+        ) || (
+          isAdmin() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewRole', 'viewShopId'])
+          && request.resource.data.viewRole in ['admin', 'owner', 'manager', 'storekeeper', 'seller']
+        );
+      allow create, delete: if false;
+    }
+
+    // ---------- Référentiels ----------
+    match /shops/{shopId} {
+      allow read: if active();
+      allow write: if isOwner();
+    }
+    match /settings/{docId} {
+      allow read: if active();
+      allow write: if isOwner();
+    }
+    match /products/{productId} {
+      allow read: if active();
+      // Le prix est unique : seul le propriétaire le fixe. Les champs calculés
+      // (avgCost, totalQty) sont tenus par les Cloud Functions.
+      allow create: if isOwner()
+        && request.resource.data.avgCost == 0 && request.resource.data.totalQty == 0;
+      allow update: if isOwner()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['avgCost', 'totalQty']);
+      allow delete: if false;
+    }
+
+    // ---------- Stock (calculé côté serveur) ----------
+    match /stock/{stockId} {
+      allow read: if active();
+      allow write: if false;
+    }
+    match /movements/{movementId} {
+      allow read: if isOwner() || (active() && resource.data.shopId == myShop());
+      allow write: if false;
+    }
+    match /stockAlerts/{alertId} {
+      allow read: if isOwner() || isStockStaff();
+      allow write: if false;
+    }
+
+    // ---------- Ventes ----------
+    match /sales/{saleId} {
+      allow read: if isOwner()
+        || (active() && resource.data.shopId == myShop() && (resource.data.sellerId == request.auth.uid || isManager()));
+      allow create: if isSeller()
+        && request.resource.data.shopId == myShop()
+        && request.resource.data.sellerId == request.auth.uid
+        && request.resource.data.type == 'sale'
+        && request.resource.data.status in ['completed', 'pending_debt']
+        && request.resource.data.paymentMode in ['cash', 'mobile_money', 'debt']
+        && (request.resource.data.status == 'pending_debt') == (request.resource.data.paymentMode == 'debt')
+        && !('stockApplied' in request.resource.data)
+        && request.resource.data.lines.size() > 0
+        && createdNow();
+      allow update, delete: if false;
+    }
+    match /cashSessions/{sessionId} {
+      allow read: if isOwner() || (active() && resource.data.sellerId == request.auth.uid);
+      allow create: if isSeller()
+        && request.resource.data.shopId == myShop()
+        && request.resource.data.sellerId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // ---------- Dépenses ----------
+    match /expenses/{expenseId} {
+      allow read: if isOwner()
+        || (active() && resource.data.createdBy == request.auth.uid)
+        || (hasPerm('shopExpenses') && resource.data.shopId == myShop());
+      allow create: if active()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.amount > 0
+        && (isOwner() || (request.resource.data.shopId == myShop() && request.resource.data.source == 'cash'));
+      allow update, delete: if isOwner();
+    }
+    match /fixedCharges/{chargeId} {
+      allow read, write: if isOwner();
+    }
+
+    // ---------- Demandes à valider ----------
+    match /requests/{requestId} {
+      allow read: if isOwner() || (active() && resource.data.createdBy == request.auth.uid);
+      allow create: if active()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.shopId == myShop()
+        && request.resource.data.status == 'pending'
+        && (
+          (isSeller() && request.resource.data.type in ['return', 'exchange'])
+          || (isManager() && request.resource.data.type == 'manager_change'
+              && hasPerm(request.resource.data.payload.permission))
+        )
+        && createdNow();
+      // La décision passe par la Cloud Function decideRequest.
+      allow update, delete: if false;
+    }
+
+    // ---------- Demandes clients et commandes ----------
+    match /demandedProducts/{id} {
+      allow read: if isOwner() || hasPerm('orders') || (active() && resource.data.createdBy == request.auth.uid);
+      allow create: if active() && request.resource.data.shopId == myShop()
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isOwner();
+      allow delete: if false;
+    }
+    match /customerOrders/{id} {
+      allow read: if isOwner() || (active() && resource.data.shopId == myShop());
+      allow create: if active() && request.resource.data.shopId == myShop()
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isOwner() || (active() && resource.data.shopId == myShop());
+      allow delete: if false;
+    }
+    match /supplierOrders/{id} {
+      allow read: if isOwner() || hasPerm('orders') || (isStockStaff() && resource.data.destShopId == myShop());
+      allow create: if isOwner();
+      allow update: if isOwner();
+      allow delete: if false;
+    }
+
+    // ---------- Mouvements déclarés par le magasin (appliqués par les Functions) ----------
+    match /stockEntries/{id} {
+      allow read: if isOwner() || (active() && resource.data.shopId == myShop());
+      allow create: if (isOwner() || isStockStaff())
+        && (isOwner() || request.resource.data.shopId == myShop())
+        && request.resource.data.createdBy == request.auth.uid
+        && createdNow();
+      allow update, delete: if false;
+    }
+    match /damages/{id} {
+      allow read: if isOwner() || (active() && resource.data.shopId == myShop());
+      allow create: if (isOwner() || isStockStaff())
+        && (isOwner() || request.resource.data.shopId == myShop())
+        && request.resource.data.createdBy == request.auth.uid
+        && createdNow();
+      allow update, delete: if false;
+    }
+    match /transfers/{id} {
+      allow read: if isOwner()
+        || (active() && (resource.data.fromShopId == myShop() || resource.data.toShopId == myShop()));
+      allow create: if (isOwner() || isStockStaff())
+        && (isOwner() || request.resource.data.fromShopId == myShop())
+        && request.resource.data.status == 'sent'
+        && request.resource.data.createdBy == request.auth.uid
+        && createdNow();
+      // Seule la boutique d'arrivée confirme la réception.
+      allow update: if (isOwner() || (isStockStaff() && resource.data.toShopId == myShop()))
+        && resource.data.status == 'sent'
+        && request.resource.data.status == 'received'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'receivedBy', 'receivedAt']);
+      allow delete: if false;
+    }
+  }
+}

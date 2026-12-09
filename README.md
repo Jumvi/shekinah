@@ -1,0 +1,147 @@
+# Gestion des boutiques — Flutter + Firebase
+
+Une seule application (Android, iOS et web) pour piloter un réseau de boutiques de pièces moto et tricycle. Chaque utilisateur se connecte avec son compte et ne voit que ce que son rôle autorise :
+
+| Rôle | Espace | Ce qu'il fait |
+| --- | --- | --- |
+| Propriétaire | `/owner` | Tableau de bord (chiffre d'affaires, pièces, dépenses, bénéfice réel), stock de toutes les boutiques, prix unique, commandes, demandes à valider, utilisateurs, autorisations du gérant, salaires et charges fixes |
+| Vendeur | `/seller` | Caisse avec catalogue, disponibilité dans les autres boutiques, paiement (espèces, Mobile Money, dette), dépenses, produits demandés, commandes clients, retours et échanges, fermeture de caisse |
+| Gérant | `/stock` | Stock de sa boutique, entrées, transferts, pièces abîmées, dépenses, et les fonctions que le propriétaire lui a ouvertes (validées par le propriétaire) |
+| Magasinier | `/stock` | Stock de sa boutique, entrées, transferts, pièces abîmées, dépenses |
+
+## Structure
+
+```
+lib/
+  main.dart                  démarrage, cache hors ligne, émulateurs
+  app/router.dart            routes et redirection selon le rôle
+  app/theme.dart             couleurs et thème
+  core/                      configuration, formats, périodes, responsive, widgets communs
+  data/repository.dart       lectures et écritures Firestore, appels aux Cloud Functions
+  data/providers.dart        fournisseurs Riverpod
+  models/models.dart         modèles de données
+  features/
+    auth/                    connexion
+    shell/                   navigation adaptée à la largeur d'écran
+    owner/                   écrans du propriétaire
+    seller/                  caisse et écrans du vendeur
+    stock/                   écrans du gérant et du magasinier
+    common/                  dépenses (partagées)
+functions/                   Cloud Functions TypeScript (stock, coût moyen, bénéfice, demandes, comptes)
+firestore.rules              sécurité par rôle
+firestore.indexes.json       index composites nécessaires
+storage.rules                photos des produits
+```
+
+## Principes techniques
+
+- **Le serveur applique, l'application déclare.** Une vente, une entrée, un transfert ou une pièce abîmée est un document créé par l'application ; une Cloud Function met à jour le stock, le coût moyen pondéré (CMP) et l'historique des mouvements dans une transaction. Les clients ne peuvent pas écrire le stock (voir `firestore.rules`).
+- **Rien de sensible ne s'applique sans le propriétaire.** Retours, échanges, dettes et propositions du gérant créent une demande ; seule la fonction `decideRequest`, appelée par le propriétaire, les applique.
+- **Bénéfice réel.** `profitReport` répartit les dépenses de la période sur les pièces vendues et sur le stock, au prorata de leur valeur d'achat (`functions/src/profit.ts`, testé).
+- **Hors ligne.** Firestore garde les données sur l'appareil. La caisse enregistre ventes, dépenses et demandes sans internet (`runOffline` dans `core/widgets.dart`) ; tout part au retour du réseau.
+- **Responsive.** Trois largeurs (`core/responsive.dart`) : téléphone (barre en bas), tablette (rail), ordinateur (menu latéral, tableaux, panneaux côte à côte). La caisse affiche le panier à droite sur tablette.
+
+## Démarrage
+
+### 1. Prérequis
+
+- Flutter 3.27 ou plus récent, Node.js 22, Firebase CLI (`npm i -g firebase-tools`), FlutterFire CLI (`dart pub global activate flutterfire_cli`).
+- Un projet Firebase avec Authentication (e-mail et mot de passe), Firestore, Storage et le forfait Blaze (nécessaire aux Cloud Functions).
+
+### 2. Générer les dossiers des plateformes
+
+Le zip contient le code ; créez les dossiers Android, iOS et web dans le projet :
+
+```bash
+cd gestion_boutiques
+flutter create . --platforms=android,ios,web --org cd.votreentreprise
+flutter pub get
+```
+
+Pour iOS, ajoutez `NSPhotoLibraryUsageDescription` dans `ios/Runner/Info.plist` (choix de la photo d'un produit).
+
+### 3. Relier Firebase
+
+```bash
+firebase login
+firebase use --add                     # choisit le projet et met à jour .firebaserc
+flutterfire configure --platforms=android,ios,web
+```
+
+`flutterfire configure` remplace `lib/firebase_options.dart`.
+
+### 4. Travailler avec les émulateurs (recommandé)
+
+```bash
+cd functions && npm install && cd ..
+firebase emulators:start
+
+# dans un autre terminal : données de démonstration
+cd functions
+export FIRESTORE_EMULATOR_HOST=127.0.0.1:8085
+export FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9098
+export GCLOUD_PROJECT=<id-du-projet>
+npm run seed
+```
+
+Puis lancez l'application avec la configuration VS Code « Application (émulateurs) », ou :
+
+```bash
+flutter run -d chrome --dart-define=USE_EMULATORS=true
+```
+
+Comptes créés par `npm run seed` (mot de passe `demo-1234`) :
+
+| E-mail | Rôle |
+| --- | --- |
+| proprietaire@demo.local | Propriétaire |
+| gerant@demo.local | Gérant de Kolwezi Centre (tableau de bord et ajout de produits autorisés) |
+| vendeur@demo.local | Vendeur de Kolwezi Centre |
+| magasin@demo.local | Magasinière de Kolwezi Centre |
+
+### 5. Déployer
+
+```bash
+firebase deploy --only firestore:rules,firestore:indexes,storage
+firebase deploy --only functions
+flutter build web --release && firebase deploy --only hosting
+flutter build apk --release            # application Android des boutiques
+```
+
+Pour le premier propriétaire en production, lancez `npm run seed` avec `GOOGLE_APPLICATION_CREDENTIALS` (clé de compte de service), `OWNER_EMAIL`, `OWNER_PASSWORD` et `SEED_DEMO_STAFF=false`.
+
+## Vérifications
+
+```bash
+flutter analyze
+flutter test
+cd functions && npm test          # calcul du bénéfice, CMP, alertes de rupture
+```
+
+Les fonctions serveur sont compilées et testées. Le code Flutter n'a pas pu être compilé dans l'environnement où il a été écrit : lancez `flutter analyze` en premier et corrigez les éventuels avertissements de version de paquets (`flutter pub upgrade --major-versions` si besoin).
+
+## Données Firestore
+
+| Collection | Contenu | Écrit par |
+| --- | --- | --- |
+| `users` | profil, rôle, boutique, autorisations du gérant | Functions (création, suspension), propriétaire (autorisations) |
+| `shops`, `settings/app`, `settings/catalog` | boutiques, taux du dollar, engins, marques, catégories | propriétaire |
+| `products` | catalogue, prix unique, coût moyen, quantité totale | propriétaire ; coût et quantité par Functions |
+| `stock` (`<boutique>_<produit>`) | quantité par boutique | Functions uniquement |
+| `movements` | historique de chaque mouvement de stock | Functions uniquement |
+| `sales` | ventes, retours et échanges (lignes négatives pour les pièces rendues) | vendeur ; retours et échanges par Functions |
+| `expenses`, `fixedCharges` | dépenses, salaires, loyers | tous (caisse) ; propriétaire |
+| `requests` | demandes à valider | vendeur, gérant ; décision par Functions |
+| `stockEntries`, `transfers`, `damages` | mouvements déclarés par le magasin | gérant, magasinier |
+| `supplierOrders`, `demandedProducts`, `customerOrders` | commandes et demandes clients | propriétaire, vendeurs |
+| `stockAlerts` | ruptures, recalculées chaque nuit | Functions uniquement |
+| `cashSessions` | fermetures de caisse et écarts | vendeur |
+
+## Suite du travail
+
+- Notifications (Firebase Cloud Messaging) : nouvelle demande, écart de caisse, rupture.
+- Reçu imprimable ou partageable après une vente (PDF, imprimante thermique Bluetooth).
+- Suivi des remboursements de dettes clients.
+- Facture normalisée DGI, si le client y est assujetti.
+- Connexion par numéro de téléphone (Firebase Auth, SMS) à la place de l'e-mail.
+- Tests de widgets et tests des règles Firestore avec l'émulateur.

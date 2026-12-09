@@ -1,0 +1,23 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+
+/// Région des Cloud Functions : doit être la même que REGION dans functions/src/config.ts.
+const functionsRegion = 'europe-west1';
+
+/// Lancer avec `--dart-define=USE_EMULATORS=true` pour travailler sur les émulateurs Firebase.
+const useEmulators = bool.fromEnvironment('USE_EMULATORS');
+
+/// Hôte des émulateurs : 10.0.2.2 depuis l'émulateur Android, localhost ailleurs.
+const emulatorHost = String.fromEnvironment('EMULATOR_HOST', defaultValue: 'localhost');
+
+/// Taux de change par défaut si le document settings/app n'existe pas encore.
+const defaultUsdToCdf = 2850.0;
+
+Future<void> connectToEmulators() async {
+  FirebaseFirestore.instance.useFirestoreEmulator(emulatorHost, 8085);
+  await FirebaseAuth.instance.useAuthEmulator(emulatorHost, 9098);
+  FirebaseFunctions.instanceFor(region: functionsRegion).useFunctionsEmulator(emulatorHost, 5003);
+  await FirebaseStorage.instance.useStorageEmulator(emulatorHost, 9198);
+}

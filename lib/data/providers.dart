@@ -1,0 +1,122 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/config.dart';
+import '../core/period.dart';
+import '../models/models.dart';
+import 'repository.dart';
+
+final repositoryProvider = Provider<Repository>((ref) => Repository(
+      FirebaseFirestore.instance,
+      FirebaseFunctions.instanceFor(region: functionsRegion),
+      FirebaseStorage.instance,
+    ));
+
+// ---------------------------------------------------------------- session
+
+final authStateProvider = StreamProvider<User?>((ref) => FirebaseAuth.instance.authStateChanges());
+
+/// Profil de l'utilisateur connecté (null si déconnecté ou sans profil).
+final currentProfileProvider = StreamProvider<UserProfile?>((ref) {
+  final auth = ref.watch(authStateProvider);
+  if (auth.isLoading) return const Stream.empty();
+  final user = auth.valueOrNull;
+  if (user == null) return Stream.value(null);
+  return ref.watch(repositoryProvider).profile(user.uid);
+});
+
+/// À utiliser dans les écrans protégés : le routeur garantit qu'un profil existe.
+/// Pendant la déconnexion, un profil vide évite une erreur avant la redirection.
+final meProvider = Provider<UserProfile>((ref) {
+  return ref.watch(currentProfileProvider).valueOrNull ??
+      const UserProfile(id: '', name: '', email: '', phone: '', role: Role.seller, shopId: null, active: false, permissions: []);
+});
+
+// ---------------------------------------------------------------- référentiels
+
+final shopsProvider = StreamProvider<List<Shop>>((ref) => ref.watch(repositoryProvider).shops());
+
+final shopNamesProvider = Provider<Map<String, String>>((ref) {
+  final shops = ref.watch(shopsProvider).valueOrNull ?? const [];
+  return {for (final s in shops) s.id: s.name};
+});
+
+final settingsProvider = StreamProvider<AppSettings>((ref) => ref.watch(repositoryProvider).settings());
+
+final usdToCdfProvider = Provider<double>(
+    (ref) => ref.watch(settingsProvider).valueOrNull?.usdToCdf ?? defaultUsdToCdf);
+
+final catalogProvider = StreamProvider<Catalog>((ref) => ref.watch(repositoryProvider).catalog());
+
+final productsProvider = StreamProvider<List<Product>>((ref) => ref.watch(repositoryProvider).products());
+
+final productProvider =
+    StreamProvider.family<Product?, String>((ref, id) => ref.watch(repositoryProvider).product(id));
+
+// ---------------------------------------------------------------- stock
+
+/// Stock d'une boutique, ou de toutes si `shopId` est null.
+final stockProvider =
+    StreamProvider.family<List<StockLevel>, String?>((ref, shopId) => ref.watch(repositoryProvider).stock(shopId: shopId));
+
+final stockForProductProvider = StreamProvider.family<List<StockLevel>, String>(
+    (ref, productId) => ref.watch(repositoryProvider).stockForProduct(productId));
+
+final movementsProvider =
+    StreamProvider.family<List<Movement>, String>((ref, productId) => ref.watch(repositoryProvider).movements(productId));
+
+final stockAlertsProvider = StreamProvider<List<StockAlert>>((ref) => ref.watch(repositoryProvider).stockAlerts());
+
+final openDemandedProvider =
+    StreamProvider<List<DemandedProduct>>((ref) => ref.watch(repositoryProvider).openDemandedProducts());
+
+final supplierOrdersProvider =
+    StreamProvider<List<SupplierOrder>>((ref) => ref.watch(repositoryProvider).supplierOrders());
+
+final pendingOrdersForShopProvider = StreamProvider.family<List<SupplierOrder>, String>(
+    (ref, shopId) => ref.watch(repositoryProvider).pendingOrdersFor(shopId));
+
+final incomingTransfersProvider = StreamProvider.family<List<Transfer>, String>(
+    (ref, shopId) => ref.watch(repositoryProvider).incomingTransfers(shopId));
+
+// ---------------------------------------------------------------- pilotage
+
+final periodProvider = StateProvider<Period>((ref) => Period.of(PeriodKind.month));
+
+/// Boutique choisie dans le tableau de bord (null = toutes).
+final dashboardShopProvider = StateProvider<String?>((ref) => null);
+
+typedef ReportQuery = ({DateTime from, DateTime to, String? shopId});
+
+final profitReportProvider = FutureProvider.autoDispose.family<ProfitReport, ReportQuery>(
+    (ref, q) => ref.watch(repositoryProvider).profitReport(from: q.from, to: q.to, shopId: q.shopId));
+
+final expensesProvider = StreamProvider.family<List<Expense>, Period>(
+    (ref, p) => ref.watch(repositoryProvider).expenses(p.start, p.end));
+
+final pendingRequestsProvider =
+    StreamProvider<List<AppRequest>>((ref) => ref.watch(repositoryProvider).pendingRequests());
+
+final myRequestsProvider = StreamProvider<List<AppRequest>>((ref) {
+  final me = ref.watch(meProvider);
+  return ref.watch(repositoryProvider).myRequests(me.id);
+});
+
+final usersProvider = StreamProvider<List<UserProfile>>((ref) => ref.watch(repositoryProvider).users());
+
+final fixedChargesProvider = StreamProvider<List<FixedCharge>>((ref) => ref.watch(repositoryProvider).fixedCharges());
+
+// ---------------------------------------------------------------- caisse du jour
+
+final mySalesTodayProvider = StreamProvider<List<Sale>>((ref) {
+  final me = ref.watch(meProvider);
+  return ref.watch(repositoryProvider).mySalesSince(me.shopId ?? '', me.id, startOfToday());
+});
+
+final myExpensesTodayProvider = StreamProvider<List<Expense>>((ref) {
+  final me = ref.watch(meProvider);
+  return ref.watch(repositoryProvider).myExpensesSince(me.id, startOfToday());
+});
