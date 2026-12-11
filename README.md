@@ -140,9 +140,11 @@ La clé du compte de service donne tous les droits sur la base : jamais dans Git
 l'adresse du serveur :
 
 ```bash
-flutter build web --release --dart-define=SERVER_URL=https://<service>.onrender.com
-firebase deploy --only hosting
+fvm flutter build web --release --dart-define=SERVER_URL=https://shekinah-p38e.onrender.com && firebase deploy --only hosting
 ```
+
+La publication est bloquée (`predeploy` dans `firebase.json`) si le site a été compilé avec une adresse `localhost`.
+Garder le `&&` : sans lui, une compilation qui échoue laisse publier l'ancienne version.
 
 L'offre gratuite s'endort après 15 minutes et met environ une minute à se réveiller ; Render la déconseille en
 production. **Retour à Blaze :** arrêter le service, supprimer la clé, `firebase deploy --only functions`, puis

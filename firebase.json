@@ -24,6 +24,9 @@
   ],
   "hosting": {
     "public": "build/web",
+    "predeploy": [
+      "if grep -q 'http://localhost:[0-9]*/wake' build/web/main.dart.js; then echo 'Publication bloquée : le site a été compilé avec un serveur localhost. Voir README, section 7.' >&2; exit 1; fi"
+    ],
     "ignore": [
       "firebase.json",
       "**/.*",
