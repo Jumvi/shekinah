@@ -9,6 +9,7 @@ import 'package:intl/intl.dart';
 import 'app/router.dart';
 import 'app/theme.dart';
 import 'core/config.dart';
+import 'data/server.dart';
 import 'firebase_options.dart';
 
 Future<void> main() async {
@@ -25,6 +26,10 @@ Future<void> main() async {
   Intl.defaultLocale = 'fr_FR';
   await initializeDateFormatting('fr_FR');
   runApp(const ProviderScope(child: GestionBoutiquesApp()));
+
+  // Ouvre le serveur dès maintenant, puis une fois les ventes faites hors ligne envoyées.
+  wakeServer();
+  FirebaseFirestore.instance.waitForPendingWrites().then((_) => wakeServer(), onError: (_) {});
 }
 
 class GestionBoutiquesApp extends ConsumerWidget {

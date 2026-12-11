@@ -30,3 +30,5 @@ service-account*.json
 
 # FVM Version Cache
 .fvm/
+# Clés privées Firebase
+*adminsdk*.json

@@ -9,6 +9,17 @@ const functionsRegion = 'europe-west1';
 /// Lancer avec `--dart-define=USE_EMULATORS=true` pour travailler sur les émulateurs Firebase.
 const useEmulators = bool.fromEnvironment('USE_EMULATORS');
 
+/// Adresse du serveur qui remplace les Cloud Functions tant que le projet n'a pas le forfait Blaze
+/// (functions/src/server.ts). Vide, ou avec les émulateurs : on appelle les Cloud Functions.
+const _serverUrl = String.fromEnvironment('SERVER_URL');
+const serverUrl = useEmulators ? '' : _serverUrl;
+
+/// Taille maximale d'une photo de produit ; la même limite est dans firestore.rules.
+const maxPhotoBytes = 700 * 1024;
+
+/// Début d'un `photoUrl` qui désigne une photo rangée dans Firestore (`productPhotos/<id>`).
+const firestorePhotoPrefix = 'firestore:';
+
 /// Hôte des émulateurs : 10.0.2.2 depuis l'émulateur Android, localhost ailleurs.
 const emulatorHost = String.fromEnvironment('EMULATOR_HOST', defaultValue: 'localhost');
 

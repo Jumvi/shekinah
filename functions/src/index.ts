@@ -104,9 +104,10 @@ export const onSaleWritten = onDocumentWritten('sales/{saleId}', async (event) =
   const created = !event.data?.before?.exists;
 
   if (created && sale.status === 'pending_debt' && !sale.requestId) {
-    const req = db.collection('requests').doc();
+    // Identifiant fixe : la même vente ne peut pas créer deux demandes.
+    const req = db.collection('requests').doc(`debt_${after.id}`);
     await db.batch()
-      .set(req, {
+      .create(req, {
         type: 'debt',
         status: 'pending',
         shopId: sale.shopId,
@@ -298,6 +299,7 @@ export const decideRequest = onCall(async (req) => {
           total: -Math.abs(p.qty) * p.unitPrice,
           paymentMode: 'cash',
           status: 'completed',
+          stockApplied: false,
           fromRequest: requestId,
           createdAt: FieldValue.serverTimestamp(),
         });
@@ -315,6 +317,7 @@ export const decideRequest = onCall(async (req) => {
           total,
           paymentMode: 'cash',
           status: 'completed',
+          stockApplied: false,
           fromRequest: requestId,
           createdAt: FieldValue.serverTimestamp(),
         });

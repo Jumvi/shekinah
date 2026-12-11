@@ -2,20 +2,19 @@ import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 
 import '../core/config.dart';
 import '../core/format.dart';
 import '../models/models.dart';
+import 'server.dart';
 
 /// Accès aux données. Les écritures sensibles (stock, coût moyen, décisions)
 /// sont faites par les Cloud Functions : l'application déclare, le serveur applique.
 class Repository {
-  Repository(this.db, this.functions, this.storage);
+  Repository(this.db, this.functions);
 
   final FirebaseFirestore db;
   final FirebaseFunctions functions;
-  final FirebaseStorage storage;
 
   CollectionReference<Map<String, dynamic>> _c(String name) => db.collection(name);
 
@@ -154,15 +153,30 @@ class Repository {
         field: FieldValue.arrayUnion([value.trim()]),
       }, SetOptions(merge: true));
 
-  Future<String> createProduct(Product p, {Uint8List? photo, String? photoContentType}) async {
+  /// Produit et photo sont enregistrés ensemble, ou pas du tout.
+  Future<String> createProduct(Product p, {Uint8List? photo}) async {
     final ref = _c('products').doc();
-    await ref.set(p.toNewDocument());
-    if (photo != null) {
-      final file = storage.ref('products/${ref.id}/photo');
-      await file.putData(photo, SettableMetadata(contentType: photoContentType ?? 'image/jpeg'));
-      await ref.update({'photoUrl': await file.getDownloadURL()});
-    }
+    final batch = db.batch();
+    batch.set(ref, {
+      ...p.toNewDocument(),
+      if (photo != null) 'photoUrl': '$firestorePhotoPrefix${ref.id}',
+    });
+    if (photo != null) batch.set(_c('productPhotos').doc(ref.id), {'data': Blob(photo)});
+    await batch.commit();
     return ref.id;
+  }
+
+  /// Photo rangée dans Firestore. Elle ne change jamais : la copie de l'appareil suffit.
+  Future<Uint8List?> productPhoto(String productId) async {
+    final ref = _c('productPhotos').doc(productId);
+    Doc doc;
+    try {
+      doc = await ref.get(const GetOptions(source: Source.cache));
+      if (!doc.exists) doc = await ref.get();
+    } on FirebaseException {
+      doc = await ref.get();
+    }
+    return (doc.data()?['data'] as Blob?)?.bytes;
   }
 
   Future<void> setPrice(String productId, double price) =>
@@ -191,8 +205,10 @@ class Repository {
           ? {'name': customerName ?? '', 'phone': customerPhone ?? ''}
           : null,
       if (dueDate != null) 'dueDate': Timestamp.fromDate(dueDate),
+      'stockApplied': false,
       'createdAt': FieldValue.serverTimestamp(),
     });
+    wakeServer();
     return ref.id;
   }
 
@@ -286,14 +302,16 @@ class Repository {
     required String uid,
     required List<QtyLine> lines,
     String? supplierOrderId,
-  }) {
-    return _c('stockEntries').add({
+  }) async {
+    await _c('stockEntries').add({
       'shopId': shopId,
       'lines': lines.map((l) => l.toMap()).toList(),
       'supplierOrderId': supplierOrderId,
       'createdBy': uid,
+      'applied': false,
       'createdAt': FieldValue.serverTimestamp(),
     });
+    wakeServer();
   }
 
   Future<void> createTransfer({
@@ -301,22 +319,28 @@ class Repository {
     required String toShopId,
     required String uid,
     required List<QtyLine> lines,
-  }) {
-    return _c('transfers').add({
+  }) async {
+    await _c('transfers').add({
       'fromShopId': fromShopId,
       'toShopId': toShopId,
       'lines': lines.map((l) => l.toMap()).toList(),
       'status': 'sent',
       'createdBy': uid,
+      'outApplied': false,
+      'inApplied': false,
       'createdAt': FieldValue.serverTimestamp(),
     });
+    wakeServer();
   }
 
-  Future<void> receiveTransfer(String transferId, String uid) => _c('transfers').doc(transferId).update({
-        'status': 'received',
-        'receivedBy': uid,
-        'receivedAt': FieldValue.serverTimestamp(),
-      });
+  Future<void> receiveTransfer(String transferId, String uid) async {
+    await _c('transfers').doc(transferId).update({
+      'status': 'received',
+      'receivedBy': uid,
+      'receivedAt': FieldValue.serverTimestamp(),
+    });
+    wakeServer();
+  }
 
   Future<void> createDamage({
     required String shopId,
@@ -324,15 +348,17 @@ class Repository {
     required String productId,
     required int qty,
     required String reason,
-  }) {
-    return _c('damages').add({
+  }) async {
+    await _c('damages').add({
       'shopId': shopId,
       'productId': productId,
       'qty': qty,
       'reason': reason,
       'createdBy': uid,
+      'applied': false,
       'createdAt': FieldValue.serverTimestamp(),
     });
+    wakeServer();
   }
 
   Future<void> closeCashSession({
@@ -392,7 +418,7 @@ class Repository {
   // ---------------------------------------------------------------- fonctions serveur
 
   Future<Map<String, dynamic>> _call(String name, Map<String, dynamic> data) async {
-    final result = await functions.httpsCallable(name).call<dynamic>(data);
+    final result = await serverFunction(functions, name).call<dynamic>(data);
     final d = result.data;
     return d is Map ? Map<String, dynamic>.from(d) : <String, dynamic>{};
   }

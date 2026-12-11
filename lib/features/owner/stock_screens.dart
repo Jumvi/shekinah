@@ -4,8 +4,10 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../app/theme.dart';
+import '../../core/config.dart';
 import '../../core/data_table_card.dart';
 import '../../core/format.dart';
+import '../../core/product_photo.dart';
 import '../../core/product_picker.dart';
 import '../../core/responsive.dart';
 import '../../core/widgets.dart';
@@ -216,7 +218,7 @@ class _Thumb extends StatelessWidget {
         color: AppColors.accentSoft,
         child: url == null
             ? const Icon(Icons.settings_outlined, color: AppColors.accent)
-            : Image.network(url!, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.image_not_supported_outlined)),
+            : ProductPhoto(url!),
       ),
     );
   }
@@ -248,7 +250,7 @@ class ProductDetailScreen extends ConsumerWidget {
             if (p.photoUrl != null)
               ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: AspectRatio(aspectRatio: 16 / 9, child: Image.network(p.photoUrl!, fit: BoxFit.cover)),
+                child: AspectRatio(aspectRatio: 16 / 9, child: ProductPhoto(p.photoUrl!)),
               ),
             const SizedBox(height: 12),
             AppCard(
@@ -423,7 +425,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
     if (!mounted) return;
     final ok = await runAction(
       context,
-      () => ref.read(repositoryProvider).createProduct(p, photo: bytes, photoContentType: photo?.mimeType),
+      () => ref.read(repositoryProvider).createProduct(p, photo: bytes),
       success: 'Produit ajouté. Ajoutez maintenant son stock par une entrée de stock.',
     );
     if (!mounted) return;
@@ -473,8 +475,16 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
             icon: const Icon(Icons.photo_camera_outlined),
             label: Text(photo == null ? 'Ajouter une photo' : 'Photo : ${photo!.name}'),
             onPressed: () async {
-              final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1200, imageQuality: 80);
-              if (picked != null) setState(() => photo = picked);
+              final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 800, maxHeight: 800, imageQuality: 75);
+              if (picked == null) return;
+              final tooBig = await picked.length() > maxPhotoBytes;
+              if (!context.mounted) return;
+              if (tooBig) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('Photo trop lourde. Choisissez-en une autre.'), backgroundColor: AppColors.danger));
+                return;
+              }
+              setState(() => photo = picked);
             },
           ),
           if (engine == null || brand == null || category == null)

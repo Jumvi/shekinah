@@ -1,7 +1,8 @@
+import 'dart:typed_data';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/config.dart';
@@ -12,7 +13,6 @@ import 'repository.dart';
 final repositoryProvider = Provider<Repository>((ref) => Repository(
       FirebaseFirestore.instance,
       FirebaseFunctions.instanceFor(region: functionsRegion),
-      FirebaseStorage.instance,
     ));
 
 // ---------------------------------------------------------------- session
@@ -81,6 +81,9 @@ final pendingOrdersForShopProvider = StreamProvider.family<List<SupplierOrder>, 
 
 final incomingTransfersProvider = StreamProvider.family<List<Transfer>, String>(
     (ref, shopId) => ref.watch(repositoryProvider).incomingTransfers(shopId));
+
+final productPhotoProvider =
+    FutureProvider.family<Uint8List?, String>((ref, id) => ref.watch(repositoryProvider).productPhoto(id));
 
 // ---------------------------------------------------------------- pilotage
 

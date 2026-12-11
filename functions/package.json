@@ -15,9 +15,11 @@
     "logs": "firebase functions:log",
     "seed": "tsc && node lib/scripts/seed.js",
     "seed:emulator": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9098 GCLOUD_PROJECT=gestion-boutiques-cd npm run seed",
+    "start:server": "node lib/server.js",
     "bootstrap:admin": "tsc && node lib/scripts/bootstrap-admin.js"
   },
   "dependencies": {
+    "express": "^4.22.3",
     "firebase-admin": "^13.0.0",
     "firebase-functions": "^6.0.0"
   },

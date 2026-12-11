@@ -116,6 +116,39 @@ GCLOUD_PROJECT=gestion-boutiques-cd ADMIN_EMAIL=vous@exemple.com ADMIN_NAME="Vot
   ADMIN_PASSWORD='mot-de-passe' npm run bootstrap:admin
 ```
 
+### 6. Application web installable (PWA)
+
+Le site s'installe depuis le navigateur et s'ouvre sans internet après une première visite en ligne.
+`web/service_worker.js` garde les fichiers de l'application ; Firestore garde les données. En ligne,
+la dernière version publiée est toujours chargée : rien à changer à chaque déploiement.
+
+### 7. Sans le forfait Blaze : serveur Render (provisoire)
+
+`functions/src/server.ts` fait tourner les fonctions de `index.ts` sur un serveur Node ordinaire. Il écoute
+les documents à traiter (`stockApplied`, `applied`, `outApplied`, `inApplied` à `false`) et rattrape au
+démarrage ce qui attendait. Les photos des produits sont dans Firestore (`productPhotos`), pas dans Storage.
+
+| Réglage Render | Valeur |
+| --- | --- |
+| Root Directory | `functions` |
+| Build Command | `npm ci --include=dev && npm run build` |
+| Start Command | `npm run start:server` |
+| Health Check Path | `/wake` |
+| `GOOGLE_APPLICATION_CREDENTIALS` | `/etc/secrets/firebase.json` (*Secret File* `firebase.json` : clé du compte de service) |
+
+La clé du compte de service donne tous les droits sur la base : jamais dans Git. Publier ensuite le site avec
+l'adresse du serveur :
+
+```bash
+flutter build web --release --dart-define=SERVER_URL=https://<service>.onrender.com
+firebase deploy --only hosting
+```
+
+L'offre gratuite s'endort après 15 minutes et met environ une minute à se réveiller ; Render la déconseille en
+production. **Retour à Blaze :** arrêter le service, supprimer la clé, `firebase deploy --only functions`, puis
+republier le site sans `SERVER_URL`. Les déclencheurs ne voient que les nouvelles écritures : lancer une
+dernière fois le serveur en local pour appliquer les documents encore en attente.
+
 ## Vérifications
 
 ```bash

@@ -61,6 +61,16 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Photos réduites, rangées ici plutôt que dans Storage (qui demande le forfait Blaze).
+    match /productPhotos/{productId} {
+      allow read: if active();
+      allow create, update: if isOwner()
+        && request.resource.data.keys().hasOnly(['data'])
+        && request.resource.data.data is bytes
+        && request.resource.data.data.size() <= 700 * 1024;
+      allow delete: if false;
+    }
+
     // ---------- Stock (calculé côté serveur) ----------
     match /stock/{stockId} {
       allow read: if active();
@@ -86,7 +96,8 @@ service cloud.firestore {
         && request.resource.data.status in ['completed', 'pending_debt']
         && request.resource.data.paymentMode in ['cash', 'mobile_money', 'debt']
         && (request.resource.data.status == 'pending_debt') == (request.resource.data.paymentMode == 'debt')
-        && !('stockApplied' in request.resource.data)
+        // Marque la vente comme à traiter par le serveur.
+        && request.resource.data.stockApplied == false
         && request.resource.data.lines.size() > 0
         && createdNow();
       allow update, delete: if false;
@@ -159,6 +170,7 @@ service cloud.firestore {
       allow create: if (isOwner() || isStockStaff())
         && (isOwner() || request.resource.data.shopId == myShop())
         && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.applied == false
         && createdNow();
       allow update, delete: if false;
     }
@@ -167,6 +179,7 @@ service cloud.firestore {
       allow create: if (isOwner() || isStockStaff())
         && (isOwner() || request.resource.data.shopId == myShop())
         && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.applied == false
         && createdNow();
       allow update, delete: if false;
     }
@@ -176,6 +189,8 @@ service cloud.firestore {
       allow create: if (isOwner() || isStockStaff())
         && (isOwner() || request.resource.data.fromShopId == myShop())
         && request.resource.data.status == 'sent'
+        && request.resource.data.outApplied == false
+        && request.resource.data.inApplied == false
         && request.resource.data.createdBy == request.auth.uid
         && createdNow();
       // Seule la boutique d'arrivée confirme la réception.
