@@ -93,13 +93,119 @@ class _LoginScreenState extends State<LoginScreen> {
                     ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                     : const Text('Se connecter'),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => showDialog<void>(
+                          context: context,
+                          builder: (_) => ForgotPasswordDialog(initialEmail: _email.text.trim()),
+                        ),
+                style: TextButton.styleFrom(foregroundColor: Colors.white),
+                child: const Text('Mot de passe oublié ?'),
+              ),
+              const SizedBox(height: 8),
               const Text('Chaque profil ne voit que ce que son rôle autorise.',
                   textAlign: TextAlign.center, style: TextStyle(color: Color(0xFFC9D3E3), fontSize: 12)),
             ]),
           ),
         ),
       ),
+    );
+  }
+}
+
+Future<void> _sendResetEmail(String email) async {
+  await FirebaseAuth.instance.setLanguageCode('fr');
+  await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+}
+
+/// Envoie un lien de réinitialisation. La réponse est la même que le compte existe ou non,
+/// pour ne pas révéler quelles adresses sont enregistrées.
+class ForgotPasswordDialog extends StatefulWidget {
+  const ForgotPasswordDialog({super.key, this.initialEmail = '', this.send = _sendResetEmail});
+
+  final String initialEmail;
+  final Future<void> Function(String email) send;
+
+  @override
+  State<ForgotPasswordDialog> createState() => _ForgotPasswordDialogState();
+}
+
+class _ForgotPasswordDialogState extends State<ForgotPasswordDialog> {
+  late final _email = TextEditingController(text: widget.initialEmail);
+  bool _busy = false;
+  bool _sent = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final email = _email.text.trim();
+    if (email.isEmpty) {
+      setState(() => _error = 'Indiquez votre e-mail.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    String? error;
+    try {
+      await widget.send(email);
+    } on FirebaseAuthException catch (e) {
+      error = switch (e.code) {
+        'user-not-found' => null,
+        'invalid-email' => 'Cet e-mail n’est pas valide.',
+        'too-many-requests' => 'Trop de demandes. Réessayez plus tard.',
+        'network-request-failed' => 'Pas de connexion internet.',
+        _ => 'Envoi impossible (${e.code}).',
+      };
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _error = error;
+      _sent = error == null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_sent) {
+      return AlertDialog(
+        title: const Text('Vérifiez vos e-mails'),
+        content: Text('Si un compte existe pour ${_email.text.trim()}, un lien pour choisir un nouveau '
+            'mot de passe vient d’être envoyé. Regardez aussi dans les spams.'),
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Fermer'))],
+      );
+    }
+    return AlertDialog(
+      title: const Text('Mot de passe oublié'),
+      content: SizedBox(
+        width: 360,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('Nous vous enverrons un lien pour choisir un nouveau mot de passe.'),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _email,
+            autofocus: true,
+            enabled: !_busy,
+            keyboardType: TextInputType.emailAddress,
+            autofillHints: const [AutofillHints.email],
+            decoration: InputDecoration(labelText: 'E-mail', errorText: _error),
+            onSubmitted: (_) => _submit(),
+          ),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Annuler')),
+        TextButton(onPressed: _busy ? null : _submit, child: Text(_busy ? 'Envoi…' : 'Envoyer le lien')),
+      ],
     );
   }
 }
