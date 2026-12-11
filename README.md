@@ -62,13 +62,12 @@ Pour iOS, ajoutez `NSPhotoLibraryUsageDescription` dans `ios/Runner/Info.plist` 
 
 ### 3. Relier Firebase
 
-```bash
-firebase login
-firebase use --add                     # choisit le projet et met à jour .firebaserc
-flutterfire configure --platforms=android,ios,web
-```
+Le projet est relié à **gestion-boutiques-cd** (`.firebaserc`). Les applications web, Android
+(`cd.gestionboutiques.gestion_boutiques`) et iOS (`cd.gestionboutiques.gestionBoutiques`) y sont
+enregistrées ; leur configuration est dans `lib/firebase_options.dart`, `android/app/google-services.json`
+et `ios/Runner/GoogleService-Info.plist`. L'alias `demo` (`firebase use demo`) reste disponible pour les émulateurs.
 
-`flutterfire configure` remplace `lib/firebase_options.dart`.
+Dans la console Firebase : forfait Blaze, Firestore (`europe-west1`), Authentication › E-mail/Mot de passe, Storage.
 
 ### 4. Travailler avec les émulateurs (recommandé)
 
@@ -108,7 +107,14 @@ flutter build web --release && firebase deploy --only hosting
 flutter build apk --release            # application Android des boutiques
 ```
 
-Pour le premier propriétaire en production, lancez `npm run seed` avec `GOOGLE_APPLICATION_CREDENTIALS` (clé de compte de service), `OWNER_EMAIL`, `OWNER_PASSWORD` et `SEED_DEMO_STAFF=false`.
+Premier compte en production : un super admin, créé une seule fois. Il crée ensuite boutiques et comptes depuis l'application.
+
+```bash
+gcloud auth application-default login   # ou GOOGLE_APPLICATION_CREDENTIALS=<clé de compte de service>
+cd functions
+GCLOUD_PROJECT=gestion-boutiques-cd ADMIN_EMAIL=vous@exemple.com ADMIN_NAME="Votre nom" \
+  ADMIN_PASSWORD='mot-de-passe' npm run bootstrap:admin
+```
 
 ## Vérifications
 

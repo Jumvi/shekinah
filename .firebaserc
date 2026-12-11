@@ -1,5 +1,6 @@
 {
   "projects": {
-    "default": "demo-gestion-boutiques"
+    "default": "gestion-boutiques-cd",
+    "demo": "demo-gestion-boutiques"
   }
 }

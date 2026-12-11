@@ -14,7 +14,8 @@
     "deploy": "firebase deploy --only functions",
     "logs": "firebase functions:log",
     "seed": "tsc && node lib/scripts/seed.js",
-    "seed:emulator": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9098 GCLOUD_PROJECT=demo-gestion-boutiques npm run seed"
+    "seed:emulator": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9098 GCLOUD_PROJECT=gestion-boutiques-cd npm run seed",
+    "bootstrap:admin": "tsc && node lib/scripts/bootstrap-admin.js"
   },
   "dependencies": {
     "firebase-admin": "^13.0.0",
