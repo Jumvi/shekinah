@@ -1,4 +1,3 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -65,7 +64,7 @@ class StockHomeScreen extends ConsumerWidget {
     return Scaffold(
       appBar: appBar('Stock de la boutique', subtitle: '${me.name} · ${roleLabel(me.role)} · ${names[shopId] ?? ''}', actions: [
         IconButton(tooltip: 'Mes demandes', icon: const Icon(Icons.fact_check_outlined), onPressed: () => context.push('/stock/requests')),
-        IconButton(tooltip: 'Se déconnecter', icon: const Icon(Icons.logout), onPressed: () => FirebaseAuth.instance.signOut()),
+        IconButton(tooltip: 'Se déconnecter', icon: const Icon(Icons.logout), onPressed: ref.watch(signOutProvider)),
       ]),
       body: PageBody(children: [
         AdaptiveGrid(minItemWidth: 150, children: [

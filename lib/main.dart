@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
 
+import 'app/app_root.dart';
 import 'app/router.dart';
 import 'app/theme.dart';
 import 'core/config.dart';
@@ -25,7 +26,11 @@ Future<void> main() async {
 
   Intl.defaultLocale = 'fr_FR';
   await initializeDateFormatting('fr_FR');
-  runApp(const ProviderScope(child: GestionBoutiquesApp()));
+  runApp(AppRoot(
+    // Lien à envoyer pour faire essayer l'application : <adresse du site>/?demo=1
+    startInDemo: Uri.base.queryParameters['demo'] == '1',
+    child: const GestionBoutiquesApp(),
+  ));
 
   // Ouvre le serveur dès maintenant, puis une fois les ventes faites hors ligne envoyées.
   wakeServer();

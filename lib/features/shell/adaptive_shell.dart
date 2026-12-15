@@ -1,4 +1,3 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -91,7 +90,7 @@ class AdaptiveShell extends ConsumerWidget {
     void go(int i) => context.go(destinations[i].path);
 
     final body = Column(children: [
-      if (me.isActingAs) const _ActingBanner(),
+      if (ref.watch(isDemoProvider)) const _DemoBanner() else if (me.isActingAs) const _ActingBanner(),
       Expanded(child: child),
     ]);
 
@@ -377,11 +376,61 @@ class _ProfileCard extends ConsumerWidget {
           ]),
         ),
         IconButton(
-          tooltip: 'Se déconnecter',
-          onPressed: () => FirebaseAuth.instance.signOut(),
+          tooltip: ref.watch(isDemoProvider) ? 'Quitter le mode test' : 'Se déconnecter',
+          onPressed: ref.watch(signOutProvider),
           icon: const Icon(Icons.logout, size: 18, color: _sidebarText),
         ),
       ]),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bandeau du mode test
+// ---------------------------------------------------------------------------
+
+/// Toujours visible : on ne doit pas confondre les données fictives et les vraies.
+class _DemoBanner extends ConsumerWidget {
+  const _DemoBanner();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final view = viewLabel(ref.watch(meProvider), ref.watch(shopNamesProvider));
+    final phone = context.isPhone;
+    return Material(
+      color: AppColors.info,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: phone ? 12 : 24, vertical: 6),
+          child: Row(children: [
+            const Icon(Icons.science_outlined, color: Colors.white, size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                phone ? 'Mode test · $view' : 'Mode test : données fictives, rien n’est enregistré · $view',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
+              ),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: Colors.white, visualDensity: VisualDensity.compact),
+              onPressed: () => showViewSwitcher(context, ref),
+              child: Text(phone ? 'Rôle' : 'Changer de rôle'),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.info,
+                backgroundColor: Colors.white,
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: () => ref.read(setDemoModeProvider)(false),
+              child: const Text('Quitter'),
+            ),
+          ]),
+        ),
+      ),
     );
   }
 }

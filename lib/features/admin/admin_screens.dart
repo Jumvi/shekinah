@@ -32,7 +32,14 @@ class AdminHomeScreen extends ConsumerWidget {
     final me = ref.watch(meProvider);
 
     return Scaffold(
-      appBar: appBar('Administration', subtitle: 'Bonjour ${me.name} · comptes, accès et vues'),
+      appBar: appBar('Administration', subtitle: 'Bonjour ${me.name} · comptes, accès et vues', actions: [
+        if (!ref.watch(isDemoProvider))
+          IconButton(
+            tooltip: 'Mode test : données fictives',
+            icon: const Icon(Icons.science_outlined),
+            onPressed: () => ref.read(setDemoModeProvider)(true),
+          ),
+      ]),
       body: AsyncView(
         value: users,
         builder: (list) {

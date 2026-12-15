@@ -1,4 +1,3 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -48,7 +47,7 @@ class SellerMenuScreen extends ConsumerWidget {
         ),
         const InfoNote(text: 'Pour accorder une dette, choisissez « Dette » au moment du paiement.'),
         OutlinedButton.icon(
-          onPressed: () => FirebaseAuth.instance.signOut(),
+          onPressed: ref.watch(signOutProvider),
           icon: const Icon(Icons.logout),
           label: const Text('Se déconnecter'),
         ),

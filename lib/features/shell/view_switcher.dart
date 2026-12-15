@@ -104,11 +104,14 @@ class _ViewSwitcherDialogState extends ConsumerState<_ViewSwitcherDialog> {
               ),
             ],
             const SizedBox(height: 12),
-            const InfoNote(
-              text: 'Dans cette vue, vous agissez réellement : ventes, entrées de stock et validations '
-                  'sont enregistrées à votre nom.',
-              tone: Tone.warning,
-            ),
+            if (ref.watch(isDemoProvider))
+              const InfoNote(text: 'Mode test : essayez tout, rien n’est enregistré.')
+            else
+              const InfoNote(
+                text: 'Dans cette vue, vous agissez réellement : ventes, entrées de stock et validations '
+                    'sont enregistrées à votre nom.',
+                tone: Tone.warning,
+              ),
           ]),
         ),
       ),

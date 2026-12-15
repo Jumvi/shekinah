@@ -1,4 +1,3 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -54,12 +53,17 @@ class MoreScreen extends ConsumerWidget {
                 () => context.push('/owner/orders')),
             const Divider(),
             item('Taux du dollar', '1 USD = ${integer(rate)} FC', Icons.currency_exchange, () => _editRate(context, ref, rate)),
+            if (!ref.watch(isDemoProvider)) ...[
+              const Divider(),
+              item('Mode test', 'Essayer l’application avec des données fictives', Icons.science_outlined,
+                  () => ref.read(setDemoModeProvider)(true)),
+            ],
           ]),
         ),
         OutlinedButton.icon(
-          onPressed: () => FirebaseAuth.instance.signOut(),
+          onPressed: ref.watch(signOutProvider),
           icon: const Icon(Icons.logout),
-          label: const Text('Se déconnecter'),
+          label: Text(ref.watch(isDemoProvider) ? 'Quitter le mode test' : 'Se déconnecter'),
         ),
       ]),
     );

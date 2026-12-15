@@ -15,7 +15,18 @@ final repositoryProvider = Provider<Repository>((ref) => Repository(
       FirebaseFunctions.instanceFor(region: functionsRegion),
     ));
 
+// ---------------------------------------------------------------- mode test
+
+/// Vrai en mode test : données fictives, en mémoire (voir app/app_root.dart).
+final isDemoProvider = Provider<bool>((ref) => false);
+
+/// Active ou quitte le mode test.
+final setDemoModeProvider = Provider<void Function(bool on)>((ref) => (_) {});
+
 // ---------------------------------------------------------------- session
+
+/// Déconnexion ; en mode test, retour aux vraies données.
+final signOutProvider = Provider<Future<void> Function()>((ref) => FirebaseAuth.instance.signOut);
 
 final authStateProvider = StreamProvider<User?>((ref) => FirebaseAuth.instance.authStateChanges());
 

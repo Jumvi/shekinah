@@ -134,6 +134,16 @@ Le site s'installe depuis le navigateur et s'ouvre sans internet après une prem
 `web/service_worker.js` garde les fichiers de l'application ; Firestore garde les données. En ligne,
 la dernière version publiée est toujours chargée : rien à changer à chaque déploiement.
 
+### Mode test (données fictives)
+
+Pour montrer l'application à un client : lui envoyer `https://gestion-boutiques-cd.web.app/?demo=1`. Le mode s'ouvre
+aussi depuis l'écran de connexion (« Essayer avec des données test ») et depuis « Plus » chez le propriétaire. Un
+bandeau bleu reste affiché et permet de changer de rôle ou de quitter.
+
+Les données sont en mémoire (`lib/data/demo_repository.dart`) : rien n'est lu ni écrit dans Firebase, et tout repart
+de zéro à chaque ouverture. Cette classe refait les calculs de `functions/src` : si une règle change là-bas (stock,
+coût moyen, bénéfice, alertes), la changer aussi ici.
+
 ### 7. Solution de secours : serveur Render
 
 Le projet a le forfait Blaze et utilise les Cloud Functions (section 5). Cette section ne sert que s'il faut

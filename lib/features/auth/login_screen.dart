@@ -1,7 +1,9 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/theme.dart';
+import '../../data/providers.dart';
 
 class SplashScreen extends StatelessWidget {
   const SplashScreen({super.key});
@@ -12,14 +14,14 @@ class SplashScreen extends StatelessWidget {
 }
 
 /// Connexion par e-mail et mot de passe. Les comptes sont créés par le propriétaire.
-class LoginScreen extends StatefulWidget {
+class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
 
   @override
-  State<LoginScreen> createState() => _LoginScreenState();
+  ConsumerState<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends State<LoginScreen> {
+class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _email = TextEditingController();
   final _password = TextEditingController();
   bool _busy = false;
@@ -103,6 +105,17 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                 style: TextButton.styleFrom(foregroundColor: Colors.white),
                 child: const Text('Mot de passe oublié ?'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : () => ref.read(setDemoModeProvider)(true),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Color(0xFF8A97B0)),
+                  backgroundColor: Colors.transparent,
+                ),
+                icon: const Icon(Icons.science_outlined),
+                label: const Text('Essayer avec des données test'),
               ),
               const SizedBox(height: 8),
               const Text('Chaque profil ne voit que ce que son rôle autorise.',
