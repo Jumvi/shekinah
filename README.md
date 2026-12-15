@@ -101,10 +101,22 @@ Comptes créés par `npm run seed` (mot de passe `demo-1234`) :
 ### 5. Déployer
 
 ```bash
-firebase deploy --only firestore:rules,firestore:indexes,storage
 firebase deploy --only functions
-flutter build web --release && firebase deploy --only hosting
-flutter build apk --release            # application Android des boutiques
+firebase deploy --only firestore       # règles et index
+fvm flutter build web --release && firebase deploy --only hosting
+fvm flutter build apk --release        # application Android des boutiques
+```
+
+Ne pas lancer `firebase deploy` seul : il inclut Storage, qui n'est pas utilisé (les photos des produits sont
+dans Firestore, `productPhotos`). Garder le `&&` : sans lui, une compilation qui échoue laisse publier
+l'ancienne version.
+
+Si la création d'une fonction appelable échoue et que le déploiement suivant la met à jour, elle peut rester
+fermée (erreur 403 de Google). Ouvrir l'accès, la fonction vérifie elle-même la connexion et le rôle :
+
+```bash
+gcloud run services add-iam-policy-binding <nom-en-minuscules> --region europe-west1 \
+  --project gestion-boutiques-cd --member=allUsers --role=roles/run.invoker
 ```
 
 Premier compte en production : un super admin, créé une seule fois. Il crée ensuite boutiques et comptes depuis l'application.
@@ -122,7 +134,10 @@ Le site s'installe depuis le navigateur et s'ouvre sans internet après une prem
 `web/service_worker.js` garde les fichiers de l'application ; Firestore garde les données. En ligne,
 la dernière version publiée est toujours chargée : rien à changer à chaque déploiement.
 
-### 7. Sans le forfait Blaze : serveur Render (provisoire)
+### 7. Solution de secours : serveur Render
+
+Le projet a le forfait Blaze et utilise les Cloud Functions (section 5). Cette section ne sert que s'il faut
+s'en passer.
 
 `functions/src/server.ts` fait tourner les fonctions de `index.ts` sur un serveur Node ordinaire. Il écoute
 les documents à traiter (`stockApplied`, `applied`, `outApplied`, `inApplied` à `false`) et rattrape au
@@ -147,9 +162,9 @@ La publication est bloquée (`predeploy` dans `firebase.json`) si le site a ét�
 Garder le `&&` : sans lui, une compilation qui échoue laisse publier l'ancienne version.
 
 L'offre gratuite s'endort après 15 minutes et met environ une minute à se réveiller ; Render la déconseille en
-production. **Retour à Blaze :** arrêter le service, supprimer la clé, `firebase deploy --only functions`, puis
-republier le site sans `SERVER_URL`. Les déclencheurs ne voient que les nouvelles écritures : lancer une
-dernière fois le serveur en local pour appliquer les documents encore en attente.
+production. **Retour aux Cloud Functions :** suivre la section 5 en laissant Render allumé, pour qu'il traite les
+documents en attente (les déclencheurs ne voient que les nouvelles écritures). Remplacer les APK compilés avec
+`SERVER_URL`, suspendre le service, vérifier qu'une entrée de stock s'applique, puis supprimer la clé.
 
 ## Vérifications
 
