@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 
+import '../core/attendance.dart';
 import '../core/config.dart';
 import '../core/format.dart';
 import '../models/models.dart';
@@ -122,6 +123,52 @@ class Repository {
       .where('status', isEqualTo: 'sent')
       .snapshots()
       .map((s) => _list(s, Transfer.fromDoc));
+
+  /// Équipe d'une boutique, pour un gérant autorisé (le propriétaire lit [users]).
+  Stream<List<UserProfile>> shopUsers(String shopId) => _c('users')
+      .where('shopId', isEqualTo: shopId)
+      .snapshots()
+      .map((s) => _list(s, UserProfile.fromDoc)..sort((a, b) => a.name.compareTo(b.name)));
+
+  /// Présences du jour [from] inclus au jour [to] exclu, d'une personne ou d'une boutique.
+  Stream<List<Attendance>> attendance(String from, String to, {String? uid, String? shopId}) {
+    Query<Map<String, dynamic>> q = _c('attendance');
+    if (uid != null) q = q.where('uid', isEqualTo: uid);
+    if (shopId != null) q = q.where('shopId', isEqualTo: shopId);
+    return q
+        .where('day', isGreaterThanOrEqualTo: from)
+        .where('day', isLessThan: to)
+        .snapshots()
+        .map((s) => _list(s, Attendance.fromDoc));
+  }
+
+  Stream<AttendanceSettings> attendanceSettings() =>
+      _c('settings').doc('attendance').snapshots().map((d) => AttendanceSettings.fromMap(d.data()));
+
+  Stream<List<RejectedPunch>> rejectedPunches(DateTime since, {String? shopId}) {
+    Query<Map<String, dynamic>> q = _c('attendancePunches').where('result', isEqualTo: 'rejected');
+    if (shopId != null) q = q.where('shopId', isEqualTo: shopId);
+    return q
+        .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(since))
+        .orderBy('createdAt', descending: true)
+        .limit(50)
+        .snapshots()
+        .map((s) => _list(s, RejectedPunch.fromDoc));
+  }
+
+  Stream<PunchResult> punchResult(String id) =>
+      _c('attendancePunches').doc(id).snapshots().map(PunchResult.fromDoc);
+
+  Stream<List<AttendanceTablet>> tablets() => _c('attendanceDevices')
+      .where('active', isEqualTo: true)
+      .snapshots()
+      .map((s) => _list(s, AttendanceTablet.fromDoc)..sort((a, b) => a.name.compareTo(b.name)));
+
+  Future<Uint8List?> punchPhoto(String id) async =>
+      ((await _c('punchPhotos').doc(id).get()).data()?['data'] as Blob?)?.bytes;
+
+  Stream<Uint8List?> userPhoto(String uid) =>
+      _c('userPhotos').doc(uid).snapshots().map((d) => (d.data()?['data'] as Blob?)?.bytes);
 
   // ---------------------------------------------------------------- écritures
 
@@ -415,6 +462,48 @@ class Repository {
     await batch.commit();
   }
 
+  /// Déclare un pointage et rend son identifiant tout de suite : hors ligne, l'envoi attend le réseau.
+  /// [onError] reçoit un refus des règles.
+  String declarePunch(Punch p, {required String by, Uint8List? photo, void Function(Object error)? onError}) {
+    final ref = _c('attendancePunches').doc();
+    final batch = db.batch();
+    batch.set(ref, {
+      'uid': p.uid,
+      'shopId': p.shopId,
+      'type': p.type.key,
+      'method': p.method,
+      'at': Timestamp.fromDate(p.at),
+      'position': p.position?.toMap(),
+      'hasPhoto': photo != null,
+      if (p.qr != null) 'qr': p.qr,
+      if (p.tabletId != null) 'tabletId': p.tabletId,
+      if (p.code != null) 'code': p.code,
+      'signature': p.signature,
+      'createdBy': by,
+      'applied': false,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    if (photo != null) {
+      batch.set(_c('punchPhotos').doc(ref.id), {
+        'data': Blob(photo),
+        'shopId': p.shopId,
+        'createdBy': by,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    }
+    batch.commit().then((_) => wakeServer(), onError: (Object e) => onError?.call(e));
+    return ref.id;
+  }
+
+  Future<void> saveAttendanceSettings(AttendanceSettings s) => _c('settings').doc('attendance').set(s.toMap());
+
+  Future<void> setShopLocation(String shopId, {required double lat, required double lng, required int radius}) =>
+      _c('shops').doc(shopId).update({'lat': lat, 'lng': lng, 'radius': radius});
+
+  Future<void> disableTablet(String id) => _c('attendanceDevices').doc(id).update({'active': false});
+
+  Future<void> saveUserPhoto(String uid, Uint8List photo) => _c('userPhotos').doc(uid).set({'data': Blob(photo)});
+
   // ---------------------------------------------------------------- fonctions serveur
 
   Future<Map<String, dynamic>> _call(String name, Map<String, dynamic> data) async {
@@ -435,21 +524,74 @@ class Repository {
   Future<void> decideRequest(String requestId, {required bool approve, String? note}) =>
       _call('decideRequest', {'requestId': requestId, 'approve': approve, 'note': note});
 
-  Future<void> createStaffUser({
+  /// Crée le compte et rend le code à 6 chiffres de la première connexion.
+  Future<String> createStaffUser({
     required String name,
     required String email,
-    required String password,
     required String phone,
     required Role role,
     String? shopId,
-  }) =>
-      _call('createStaffUser', {
+  }) async =>
+      (await _call('createStaffUser', {
         'name': name,
         'email': email,
-        'password': password,
         'phone': phone,
         'role': role.name,
         'shopId': shopId,
+      }))['code'] as String;
+
+  /// Nouveau code de première connexion ; l'ancien ne marche plus.
+  Future<String> resetActivationCode(String uid) async =>
+      (await _call('resetActivationCode', {'uid': uid}))['code'] as String;
+
+  /// Première connexion : le code est échangé contre un mot de passe choisi par la personne.
+  Future<void> activateAccount({required String email, required String code, required String password}) =>
+      _call('activateAccount', {'email': email, 'code': code, 'password': password});
+
+  Future<void> updateMyProfile({
+    required String lastName,
+    required String middleName,
+    required String firstName,
+    required String phone,
+  }) =>
+      _call('updateMyProfile', {'lastName': lastName, 'middleName': middleName, 'firstName': firstName, 'phone': phone});
+
+  Future<void> setPunchCode(String code) => _call('setPunchCode', {'code': code});
+
+  /// Lie ce téléphone au compte et rend la clé qui signera ses pointages.
+  Future<String> linkPhone(String installId) async =>
+      (await _call('linkPhone', {'installId': installId}))['key'] as String;
+
+  Future<void> unlinkPhone(String uid) => _call('unlinkPhone', {'uid': uid});
+
+  Future<({String tabletId, String secret})> registerTablet(String shopId, String name) async {
+    final r = await _call('registerTablet', {'shopId': shopId, 'name': name});
+    return (tabletId: r['tabletId'] as String, secret: r['secret'] as String);
+  }
+
+  Future<List<TeamMember>> tabletTeam(String tabletId, String secret) async {
+    final at = '${DateTime.now().millisecondsSinceEpoch}';
+    final r = await _call('tabletTeam',
+        {'tabletId': tabletId, 'at': at, 'signature': signMessage(secret, 'team.$tabletId.$at')});
+    return [for (final m in r['team'] as List) TeamMember.fromMap(Map<String, dynamic>.from(m as Map))];
+  }
+
+  /// Corrige une journée ; les heures sont celles de la boutique (« 08:05 »).
+  Future<void> correctAttendance({
+    required String uid,
+    required String day,
+    required AttendanceStatus status,
+    required String reason,
+    String? checkIn,
+    String? checkOut,
+  }) =>
+      _call('correctAttendance', {
+        'uid': uid,
+        'day': day,
+        'status': status.name,
+        'checkIn': checkIn,
+        'checkOut': checkOut,
+        'reason': reason,
       });
 
   /// Super admin : changer le rôle et la boutique d'un compte.

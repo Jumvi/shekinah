@@ -36,7 +36,9 @@ class ManagerPermission {
   static const orders = 'orders';
   static const shopExpenses = 'shopExpenses';
 
-  static const all = [dashboard, createProduct, setPrice, orders, shopExpenses];
+  static const attendance = 'attendance';
+
+  static const all = [dashboard, createProduct, setPrice, orders, shopExpenses, attendance];
 
   static String label(String p) => switch (p) {
         dashboard => 'Tableau de bord de sa boutique',
@@ -44,6 +46,7 @@ class ManagerPermission {
         setPrice => 'Fixer les prix',
         orders => 'Préparer les commandes',
         shopExpenses => 'Dépenses de sa boutique',
+        attendance => 'Présences de son équipe',
         _ => p,
       };
 
@@ -53,6 +56,7 @@ class ManagerPermission {
         setPrice => 'Proposer un nouveau prix, validé par vous',
         orders => 'Voir les ruptures et les produits demandés',
         shopExpenses => 'Voir toutes les dépenses de sa boutique',
+        attendance => 'Voir et corriger les pointages, sans validation ; pas les siens',
         _ => '',
       };
 }
@@ -69,6 +73,14 @@ class UserProfile {
     required this.permissions,
     Role? realRole,
     this.homeShopId,
+    this.lastName = '',
+    this.middleName = '',
+    this.firstName = '',
+    this.activated = true,
+    this.profileDone = true,
+    this.hasPunchCode = false,
+    this.phoneLinked = false,
+    this.createdAt,
   }) : realRole = realRole ?? role;
 
   final String id;
@@ -89,6 +101,26 @@ class UserProfile {
 
   /// Boutique enregistrée sur le compte (hors vue de l'admin).
   final String? homeShopId;
+
+  final String lastName;
+
+  /// Postnom.
+  final String middleName;
+  final String firstName;
+
+  /// Faux tant que la personne n'a pas utilisé son code de première connexion.
+  final bool activated;
+  final bool profileDone;
+
+  /// Code personnel choisi, pour pointer sur la tablette.
+  final bool hasPunchCode;
+
+  /// Téléphone lié, pour pointer avec l'empreinte.
+  final bool phoneLinked;
+  final DateTime? createdAt;
+
+  /// Membre d'une boutique : lui seul pointe (pas un super admin en vue vendeur).
+  bool get isStaff => shopRoles.contains(realRole);
 
   bool get isOwner => role == Role.owner;
   bool get isAdmin => realRole == Role.admin;
@@ -117,6 +149,15 @@ class UserProfile {
       homeShopId: m['shopId'] as String?,
       active: m['active'] == true,
       permissions: _strings(m['permissions']),
+      lastName: _str(m['lastName']),
+      middleName: _str(m['middleName']),
+      firstName: _str(m['firstName']),
+      // Absents des comptes créés avant la première connexion par code.
+      activated: m['activated'] != false,
+      profileDone: m['profileDone'] != false,
+      hasPunchCode: m['hasPunchCode'] == true,
+      phoneLinked: m['phoneLinked'] == true,
+      createdAt: _date(m['createdAt']),
     );
   }
 }
@@ -126,14 +167,32 @@ class UserProfile {
 // ---------------------------------------------------------------------------
 
 class Shop {
-  const Shop({required this.id, required this.name, required this.city});
+  const Shop({required this.id, required this.name, required this.city, this.lat, this.lng, this.radius = defaultRadius});
+
+  /// Distance admise pour pointer, en mètres.
+  static const defaultRadius = 100;
+
   final String id;
   final String name;
   final String city;
 
+  /// Emplacement, pour contrôler les pointages.
+  final double? lat;
+  final double? lng;
+  final int radius;
+
+  bool get hasLocation => lat != null && lng != null;
+
   factory Shop.fromDoc(Doc d) {
     final m = d.data() ?? const {};
-    return Shop(id: d.id, name: _str(m['name']), city: _str(m['city']));
+    return Shop(
+      id: d.id,
+      name: _str(m['name']),
+      city: _str(m['city']),
+      lat: (m['lat'] as num?)?.toDouble(),
+      lng: (m['lng'] as num?)?.toDouble(),
+      radius: (m['radius'] as num?)?.round() ?? defaultRadius,
+    );
   }
 }
 
@@ -727,4 +786,318 @@ class ProfitReport {
         byShop: ((m['byShop'] as List?) ?? const []).map((e) => ShopProfit.fromMap(_map(e))).toList(),
         expensesBySource: _map(m['expensesBySource']).map((k, v) => MapEntry(k, _num(v))),
       );
+}
+
+// ---------------------------------------------------------------------------
+// Présences
+// ---------------------------------------------------------------------------
+
+enum PunchType {
+  arrival('in', 'Arrivée'),
+  departure('out', 'Départ');
+
+  const PunchType(this.key, this.label);
+  final String key;
+  final String label;
+}
+
+enum AttendanceStatus {
+  present('Présent'),
+  justified('Absence justifiée'),
+  absent('Absent');
+
+  const AttendanceStatus(this.label);
+  final String label;
+}
+
+String punchFlagLabel(String flag) => switch (flag) {
+      'far' => 'Loin de la boutique',
+      'noGps' => 'Position inconnue',
+      'mocked' => 'Position simulée',
+      'clock' => 'Heure à vérifier',
+      'noPhoto' => 'Sans photo',
+      _ => flag,
+    };
+
+/// Position mesurée au moment du pointage.
+class PunchPosition {
+  const PunchPosition({required this.lat, required this.lng, this.accuracy = 0, this.mocked = false});
+  final double lat;
+  final double lng;
+  final double accuracy;
+  final bool mocked;
+
+  Map<String, dynamic> toMap() => {'lat': lat, 'lng': lng, 'accuracy': accuracy, 'mocked': mocked};
+}
+
+/// Pointage déclaré par l'application ; le serveur le vérifie (onPunchCreated).
+class Punch {
+  const Punch({
+    required this.uid,
+    required this.shopId,
+    required this.type,
+    required this.at,
+    required this.signature,
+    this.position,
+    this.qr,
+    this.tabletId,
+    this.code,
+  });
+
+  final String uid;
+  final String shopId;
+  final PunchType type;
+  final DateTime at;
+  final String signature;
+  final PunchPosition? position;
+
+  /// Avec le téléphone : contenu du QR scanné.
+  final String? qr;
+
+  /// Sur la tablette : tablette et code personnel.
+  final String? tabletId;
+  final String? code;
+
+  String get method => qr != null ? 'phone' : 'tablet';
+}
+
+/// Réponse du serveur à un pointage ; [accepted] est null tant qu'il n'a pas répondu.
+class PunchResult {
+  const PunchResult({this.accepted, this.reason = '', this.flags = const []});
+  final bool? accepted;
+  final String reason;
+  final List<String> flags;
+
+  factory PunchResult.fromDoc(Doc d) {
+    final m = d.data() ?? const {};
+    return PunchResult(
+      accepted: m['applied'] == true ? m['result'] == 'accepted' : null,
+      reason: _str(m['reason']),
+      flags: _strings(m['flags']),
+    );
+  }
+}
+
+/// Pointage refusé, montré au responsable.
+class RejectedPunch {
+  const RejectedPunch({
+    required this.id,
+    required this.userName,
+    required this.shopId,
+    required this.reason,
+    required this.at,
+    required this.photoId,
+  });
+  final String id;
+  final String userName;
+  final String shopId;
+  final String reason;
+  final DateTime? at;
+  final String? photoId;
+
+  factory RejectedPunch.fromDoc(Doc d) {
+    final m = d.data() ?? const {};
+    return RejectedPunch(
+      id: d.id,
+      userName: _str(m['userName']),
+      shopId: _str(m['shopId']),
+      reason: _str(m['reason']),
+      at: _date(m['at']),
+      photoId: m['hasPhoto'] == true ? d.id : null,
+    );
+  }
+}
+
+/// Comment une arrivée ou un départ a été pointé.
+class PunchDetails {
+  const PunchDetails({required this.method, this.distance, this.photoId});
+  final String method;
+  final int? distance;
+  final String? photoId;
+
+  String get label =>
+      '${method == 'phone' ? 'Téléphone' : 'Tablette'}${distance == null ? '' : ' · à $distance m'}';
+
+  static PunchDetails? from(dynamic v) {
+    if (v is! Map) return null;
+    return PunchDetails(method: _str(v['method']), distance: (v['distance'] as num?)?.round(), photoId: v['photoId'] as String?);
+  }
+}
+
+class AttendanceCorrection {
+  const AttendanceCorrection({
+    required this.byName,
+    required this.at,
+    required this.reason,
+    required this.checkInBefore,
+    required this.checkOutBefore,
+  });
+  final String byName;
+  final DateTime? at;
+  final String reason;
+  final DateTime? checkInBefore;
+  final DateTime? checkOutBefore;
+
+  factory AttendanceCorrection.fromMap(Map<String, dynamic> m) {
+    final before = _map(m['before']);
+    return AttendanceCorrection(
+      byName: _str(m['byName']),
+      at: _date(m['at']),
+      reason: _str(m['reason']),
+      checkInBefore: _date(before['checkIn']),
+      checkOutBefore: _date(before['checkOut']),
+    );
+  }
+}
+
+/// Journée d'une personne, tenue par le serveur.
+class Attendance {
+  const Attendance({
+    required this.uid,
+    required this.userName,
+    required this.shopId,
+    required this.day,
+    this.status = AttendanceStatus.present,
+    this.checkIn,
+    this.checkOut,
+    this.arrival,
+    this.departure,
+    this.lateMinutes = 0,
+    this.flags = const [],
+    this.reviewed = false,
+    this.corrections = const [],
+  });
+
+  final String uid;
+  final String userName;
+  final String shopId;
+
+  /// 2026-12-15
+  final String day;
+  final AttendanceStatus status;
+  final DateTime? checkIn;
+  final DateTime? checkOut;
+  final PunchDetails? arrival;
+  final PunchDetails? departure;
+  final int lateMinutes;
+  final List<String> flags;
+
+  /// Vérifié par un responsable.
+  final bool reviewed;
+  final List<AttendanceCorrection> corrections;
+
+  bool get needsReview => flags.isNotEmpty && !reviewed;
+
+  /// Durée entre arrivée et départ ; null si l'un des deux manque.
+  Duration? get worked => checkIn == null || checkOut == null ? null : checkOut!.difference(checkIn!);
+
+  factory Attendance.fromDoc(Doc d) {
+    final m = d.data() ?? const {};
+    return Attendance(
+      uid: _str(m['uid']),
+      userName: _str(m['userName']),
+      shopId: _str(m['shopId']),
+      day: _str(m['day']),
+      status: AttendanceStatus.values.firstWhere((s) => s.name == m['status'], orElse: () => AttendanceStatus.present),
+      checkIn: _date(m['checkIn']),
+      checkOut: _date(m['checkOut']),
+      arrival: PunchDetails.from(m['in']),
+      departure: PunchDetails.from(m['out']),
+      lateMinutes: _int(m['lateMinutes']),
+      flags: _strings(m['flags']),
+      reviewed: m['reviewed'] == true,
+      corrections: ((m['corrections'] as List?) ?? const []).map((e) => AttendanceCorrection.fromMap(_map(e))).toList(),
+    );
+  }
+}
+
+/// Horaire d'ouverture (mêmes valeurs par défaut que functions/src/attendance.ts).
+class WorkSchedule {
+  const WorkSchedule({this.open = '08:00', this.close = '17:00', this.days = const [1, 2, 3, 4, 5, 6], this.tolerance = 15});
+
+  final String open;
+  final String close;
+
+  /// 1 = lundi … 7 = dimanche.
+  final List<int> days;
+
+  /// Minutes admises avant de compter un retard.
+  final int tolerance;
+
+  Map<String, dynamic> toMap() => {'open': open, 'close': close, 'days': days, 'tolerance': tolerance};
+
+  factory WorkSchedule.fromMap(Map<String, dynamic> m, [WorkSchedule base = const WorkSchedule()]) => WorkSchedule(
+        open: m['open'] as String? ?? base.open,
+        close: m['close'] as String? ?? base.close,
+        days: (m['days'] as List?)?.map((e) => (e as num).toInt()).toList() ?? base.days,
+        tolerance: (m['tolerance'] as num?)?.toInt() ?? base.tolerance,
+      );
+}
+
+class AttendanceSettings {
+  const AttendanceSettings({
+    this.startDay,
+    this.general = const WorkSchedule(),
+    this.shops = const {},
+    this.closedDays = const [],
+  });
+
+  /// Mise en service : aucune absence avant ce jour. Null tant que rien n'est réglé.
+  final String? startDay;
+  final WorkSchedule general;
+
+  /// Horaires propres à une boutique.
+  final Map<String, WorkSchedule> shops;
+
+  /// Jours fériés ou de fermeture.
+  final List<String> closedDays;
+
+  WorkSchedule scheduleFor(String shopId) => shops[shopId] ?? general;
+
+  bool isWorkingDay(String day, String shopId) =>
+      !closedDays.contains(day) && scheduleFor(shopId).days.contains(DateTime.parse('${day}T00:00:00Z').weekday);
+
+  Map<String, dynamic> toMap() => {
+        'startDay': startDay,
+        'default': general.toMap(),
+        'shops': {for (final e in shops.entries) e.key: e.value.toMap()},
+        'closedDays': closedDays,
+      };
+
+  factory AttendanceSettings.fromMap(Map<String, dynamic>? m) {
+    final general = WorkSchedule.fromMap(_map(m?['default']));
+    return AttendanceSettings(
+      startDay: m?['startDay'] as String?,
+      general: general,
+      shops: _map(m?['shops']).map((k, v) => MapEntry(k, WorkSchedule.fromMap(_map(v), general))),
+      closedDays: [..._strings(m?['closedDays'])]..sort(),
+    );
+  }
+}
+
+/// Tablette de pointage enregistrée.
+class AttendanceTablet {
+  const AttendanceTablet({required this.id, required this.shopId, required this.name, required this.createdAt});
+  final String id;
+  final String shopId;
+  final String name;
+  final DateTime? createdAt;
+
+  factory AttendanceTablet.fromDoc(Doc d) {
+    final m = d.data() ?? const {};
+    return AttendanceTablet(id: d.id, shopId: _str(m['shopId']), name: _str(m['name']), createdAt: _date(m['createdAt']));
+  }
+}
+
+/// Personne affichée sur la tablette.
+class TeamMember {
+  const TeamMember({required this.uid, required this.name, required this.hasPunchCode});
+  final String uid;
+  final String name;
+  final bool hasPunchCode;
+
+  Map<String, dynamic> toMap() => {'uid': uid, 'name': name, 'hasPunchCode': hasPunchCode};
+
+  factory TeamMember.fromMap(Map<String, dynamic> m) =>
+      TeamMember(uid: _str(m['uid']), name: _str(m['name']), hasPunchCode: m['hasPunchCode'] == true);
 }

@@ -6,6 +6,7 @@ import '../../app/theme.dart';
 import '../../core/responsive.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import '../../core/widgets.dart';
 import 'view_switcher.dart';
 
 class Destination {
@@ -39,6 +40,7 @@ List<Destination> destinationsFor(UserProfile me, {int pendingRequests = 0}) {
         const Destination('Dépenses', Icons.receipt_long_outlined, '/owner/expenses', desktopOnly: true),
         const Destination('Commandes', Icons.local_shipping_outlined, '/owner/orders', desktopOnly: true),
         const Destination('Utilisateurs', Icons.people_outline, '/owner/users', section: 'Équipe', desktopOnly: true),
+        const Destination('Présences', Icons.how_to_reg_outlined, '/owner/attendance', desktopOnly: true),
         const Destination('Autorisations', Icons.lock_open_outlined, '/owner/permissions', desktopOnly: true),
         const Destination('Charges fixes', Icons.payments_outlined, '/owner/charges', desktopOnly: true),
         const Destination('Plus', Icons.menu, '/owner/more', section: 'Réglages'),
@@ -47,6 +49,7 @@ List<Destination> destinationsFor(UserProfile me, {int pendingRequests = 0}) {
       return const [
         Destination('Caisse', Icons.point_of_sale_outlined, '/seller', section: 'Boutique'),
         Destination('Ma caisse', Icons.account_balance_wallet_outlined, '/seller/cash'),
+        Destination('Présence', Icons.how_to_reg_outlined, '/seller/attendance'),
         Destination('Menu', Icons.menu, '/seller/menu'),
       ];
     case Role.manager:
@@ -55,6 +58,9 @@ List<Destination> destinationsFor(UserProfile me, {int pendingRequests = 0}) {
         const Destination('Stock', Icons.inventory_2_outlined, '/stock', section: 'Boutique'),
         const Destination('Entrée', Icons.move_to_inbox_outlined, '/stock/entry'),
         const Destination('Transfert', Icons.swap_horiz, '/stock/transfer'),
+        const Destination('Présence', Icons.how_to_reg_outlined, '/stock/attendance'),
+        if (me.can(ManagerPermission.attendance))
+          const Destination('Équipe', Icons.groups_outlined, '/stock/team', desktopOnly: true),
         if (me.can(ManagerPermission.dashboard))
           const Destination('Tableau de bord', Icons.dashboard_outlined, '/stock/dashboard'),
       ];
@@ -103,7 +109,7 @@ class AdaptiveShell extends ConsumerWidget {
           destinations: [
             for (final d in destinations)
               NavigationDestination(
-                  icon: _icon(d), selectedIcon: _icon(d, color: AppColors.accent), label: d.label),
+                  icon: _icon(d), selectedIcon: _icon(d, color: AppColors.accentDark), label: d.label),
           ],
         ),
       );
@@ -118,12 +124,12 @@ class AdaptiveShell extends ConsumerWidget {
             labelType: NavigationRailLabelType.all,
             leading: const Padding(
               padding: EdgeInsets.symmetric(vertical: 16),
-              child: Icon(Icons.store_mall_directory_outlined, color: AppColors.navy),
+              child: BrandLogo(size: 40),
             ),
             destinations: [
               for (final d in destinations)
                 NavigationRailDestination(
-                    icon: _icon(d), selectedIcon: _icon(d, color: AppColors.accent), label: Text(d.label)),
+                    icon: _icon(d), selectedIcon: _icon(d, color: AppColors.accentDark), label: Text(d.label)),
             ],
           ),
           const VerticalDivider(width: 1),
@@ -170,21 +176,16 @@ class _Sidebar extends ConsumerWidget {
       child: SafeArea(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           // Marque
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 22, 20, 18),
             child: Row(children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(color: AppColors.accent, borderRadius: BorderRadius.circular(10)),
-                child: const Icon(Icons.two_wheeler, color: Colors.white, size: 20),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
+              BrandLogo(size: 40),
+              SizedBox(width: 12),
+              Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Gestion boutiques',
+                  Text('La Shekinah GFS',
                       style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 15)),
-                  Text('Pièces moto & tricycle', style: TextStyle(color: _sidebarMuted, fontSize: 11)),
+                  Text('Gestion des boutiques', style: TextStyle(color: _sidebarMuted, fontSize: 11)),
                 ]),
               ),
             ]),
@@ -252,7 +253,7 @@ class _SidebarItem extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(color: AppColors.accent, borderRadius: BorderRadius.circular(99)),
                   child: Text('${d.badge}',
-                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
+                      style: const TextStyle(color: AppColors.navy, fontSize: 11, fontWeight: FontWeight.w700)),
                 ),
             ]),
           ),
@@ -335,9 +336,11 @@ class _SmallButton extends StatelessWidget {
         child: SizedBox(
           height: 32,
           child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(icon, size: 16, color: Colors.white),
+            Icon(icon, size: 16, color: filled ? AppColors.navy : Colors.white),
             const SizedBox(width: 6),
-            Text(label, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+            Text(label,
+                style: TextStyle(
+                    color: filled ? AppColors.navy : Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
           ]),
         ),
       ),
@@ -454,24 +457,24 @@ class _ActingBanner extends ConsumerWidget {
         child: Padding(
           padding: EdgeInsets.symmetric(horizontal: phone ? 12 : 24, vertical: 6),
           child: Row(children: [
-            const Icon(Icons.visibility_outlined, color: Colors.white, size: 18),
+            const Icon(Icons.visibility_outlined, color: AppColors.navy, size: 18),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
                 'Vous agissez comme ${viewLabel(me, names)}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
+                style: const TextStyle(color: AppColors.navy, fontWeight: FontWeight.w600, fontSize: 13),
               ),
             ),
             TextButton(
-              style: TextButton.styleFrom(foregroundColor: Colors.white, visualDensity: VisualDensity.compact),
+              style: TextButton.styleFrom(foregroundColor: AppColors.navy, visualDensity: VisualDensity.compact),
               onPressed: () => showViewSwitcher(context, ref),
               child: const Text('Changer'),
             ),
             TextButton.icon(
               style: TextButton.styleFrom(
-                foregroundColor: AppColors.accent,
+                foregroundColor: AppColors.navy,
                 backgroundColor: Colors.white,
                 visualDensity: VisualDensity.compact,
               ),

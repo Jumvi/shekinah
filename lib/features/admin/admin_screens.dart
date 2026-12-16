@@ -459,7 +459,7 @@ class AdminAccessScreen extends ConsumerWidget {
                         message: ManagerPermission.description(p),
                         child: Checkbox(
                           value: u.permissions.contains(p),
-                          activeColor: AppColors.accent,
+                          activeColor: AppColors.accentDark,
                           onChanged: (v) => toggle(u, p, v ?? false),
                         ),
                       ),
@@ -473,7 +473,7 @@ class AdminAccessScreen extends ConsumerWidget {
                       CheckboxListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        activeColor: AppColors.accent,
+                        activeColor: AppColors.accentDark,
                         value: u.permissions.contains(p),
                         title: Text(ManagerPermission.label(p)),
                         subtitle: Text(ManagerPermission.description(p)),

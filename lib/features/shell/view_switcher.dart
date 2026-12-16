@@ -83,11 +83,11 @@ class _ViewSwitcherDialogState extends ConsumerState<_ViewSwitcherDialog> {
                   color: r == role ? AppColors.accentSoft : Colors.white,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
-                    side: BorderSide(color: r == role ? AppColors.accent : AppColors.line),
+                    side: BorderSide(color: r == role ? AppColors.accentDark : AppColors.line),
                   ),
                   child: ListTile(
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    leading: Icon(roleIcon(r), color: r == role ? AppColors.accent : AppColors.navy),
+                    leading: Icon(roleIcon(r), color: r == role ? AppColors.accentDark : AppColors.navy),
                     title: Text(roleLabel(r), style: const TextStyle(fontWeight: FontWeight.w600)),
                     subtitle: Text(_icon(r), style: const TextStyle(fontSize: 12)),
                     onTap: () => setState(() => role = r),

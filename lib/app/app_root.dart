@@ -36,6 +36,10 @@ class _AppRootState extends State<AppRoot> {
             ref.onDispose(repository.dispose);
             return repository;
           }),
+          punchDeviceProvider.overrideWith((ref) => demoPunchDevice()),
+          // L'appareil sert de tablette à la boutique regardée.
+          thisTabletProvider.overrideWith((ref) async =>
+              (tabletId: 'demo', secret: 'demo', shopId: ref.watch(meProvider).shopId ?? 'kolwezi-centre')),
           currentProfileProvider.overrideWith((ref) => ref.watch(repositoryProvider).profile(demoUserId)),
           // La vraie session, s'il y en a une, reste ouverte.
           signOutProvider.overrideWithValue(() async => _setDemo(false)),

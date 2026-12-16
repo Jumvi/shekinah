@@ -1,9 +1,11 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../app/theme.dart';
 import '../../data/providers.dart';
+import '../../core/widgets.dart';
 
 class SplashScreen extends StatelessWidget {
   const SplashScreen({super.key});
@@ -63,11 +65,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              const Text('Gestion des boutiques',
+              const Center(child: BrandLogo(size: 112)),
+              const SizedBox(height: 20),
+              const Text('La Shekinah GFS',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
-              const Text('Pièces moto et tricycle',
+              const Text('Gestion des boutiques',
                   textAlign: TextAlign.center, style: TextStyle(color: Color(0xFFC9D3E3), fontSize: 15)),
               const SizedBox(height: 32),
               TextField(
@@ -94,6 +98,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 child: _busy
                     ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                     : const Text('Se connecter'),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : () => context.go('/activate'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Color(0xFF8A97B0)),
+                  backgroundColor: Colors.transparent,
+                ),
+                icon: const Icon(Icons.pin_outlined),
+                label: const Text('Première connexion (j’ai un code)'),
               ),
               const SizedBox(height: 8),
               TextButton(

@@ -5,13 +5,24 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 
+import '../core/attendance.dart';
 import '../core/config.dart';
 import '../core/format.dart';
 import '../models/models.dart';
+import 'punch_device.dart';
 import 'repository.dart';
 
 /// Compte fictif du mode test : un super admin, pour pouvoir essayer tous les rôles.
 const demoUserId = 'demo';
+
+/// Code personnel de tous les comptes du mode test.
+const demoPunchCode = '4821';
+
+/// En mode test, l'appareil sert à la fois de téléphone lié et de tablette enregistrée.
+PunchDevice demoPunchDevice() => DemoPunchDevice({
+      'phoneKey_$demoUserId': 'demo',
+      'tablet': '{"tabletId":"demo","secret":"demo","shopId":"kolwezi-centre"}',
+    });
 
 /// Données du mode test : tout est en mémoire, rien n'est lu ni écrit dans Firebase.
 /// Les effets du serveur (stock, coût moyen, demandes, bénéfice, alertes) sont refaits ici
@@ -38,6 +49,13 @@ class DemoRepository implements Repository {
   final _orders = <String, SupplierOrder>{};
   final _transfers = <String, Transfer>{};
   var _alerts = <StockAlert>[];
+  final _attendance = <String, Attendance>{};
+  final _punchResults = <String, PunchResult>{};
+  final _rejected = <RejectedPunch>[];
+  final _punchPhotos = <String, Uint8List>{};
+  final _userPhotos = <String, Uint8List>{};
+  final _tablets = <String, AttendanceTablet>{};
+  var _attendanceSettings = const AttendanceSettings();
   var _settings = const AppSettings(usdToCdf: defaultUsdToCdf);
   var _catalog = const Catalog(
     engines: ['Moto', 'Tricycle', 'Autre'],
@@ -611,19 +629,50 @@ class DemoRepository implements Repository {
 
   // ---------------------------------------------------------------- comptes
 
+  String _newCode() => Random().nextInt(1000000).toString().padLeft(6, '0');
+
   @override
-  Future<void> createStaffUser({
+  Future<String> createStaffUser({
     required String name,
     required String email,
-    required String password,
     required String phone,
     required Role role,
     String? shopId,
+  }) async {
+    await _change(() => _addUser(name, email, role, shopId, phone: phone, activated: false));
+    return _newCode();
+  }
+
+  @override
+  Future<String> resetActivationCode(String uid) async => _newCode();
+
+  @override
+  Future<void> activateAccount({required String email, required String code, required String password}) async =>
+      throw UnsupportedError('Pas de connexion en mode test.');
+
+  @override
+  Future<void> updateMyProfile({
+    required String lastName,
+    required String middleName,
+    required String firstName,
+    required String phone,
   }) =>
-      _change(() => _addUser(name, email, role, shopId, phone: phone));
+      _updateUser(demoUserId, profile: (lastName: lastName, middleName: middleName, firstName: firstName, phone: phone));
+
+  @override
+  Future<void> setPunchCode(String code) => _updateUser(demoUserId, hasPunchCode: true);
+
+  @override
+  Future<String> linkPhone(String installId) async {
+    await _updateUser(demoUserId, phoneLinked: true);
+    return 'demo';
+  }
+
+  @override
+  Future<void> unlinkPhone(String uid) => _updateUser(uid, phoneLinked: false);
 
   void _addUser(String name, String email, Role role, String? shopId,
-      {String phone = '', List<String> permissions = const []}) {
+      {String phone = '', List<String> permissions = const [], bool activated = true}) {
     _users.add(UserProfile(
       id: _id('compte'),
       name: name,
@@ -634,26 +683,48 @@ class DemoRepository implements Repository {
       homeShopId: shopId,
       active: true,
       permissions: permissions,
+      activated: activated,
+      profileDone: activated,
+      hasPunchCode: activated,
+      phoneLinked: activated && role == Role.seller,
+      createdAt: activated ? null : DateTime.now(),
     ));
   }
 
-  Future<void> _updateUser(String uid,
-          {Role? role, Role? viewRole, String? Function()? shopId, bool? active, List<String>? permissions}) =>
+  Future<void> _updateUser(
+    String uid, {
+    Role? role,
+    Role? viewRole,
+    String? Function()? shopId,
+    bool? active,
+    List<String>? permissions,
+    ({String lastName, String middleName, String firstName, String phone})? profile,
+    bool? hasPunchCode,
+    bool? phoneLinked,
+  }) =>
       _change(() {
         final i = _users.indexWhere((u) => u.id == uid);
         final u = _users[i];
         final shop = shopId == null ? u.shopId : shopId();
         _users[i] = UserProfile(
           id: u.id,
-          name: u.name,
+          name: profile == null ? u.name : '${profile.firstName} ${profile.lastName}',
           email: u.email,
-          phone: u.phone,
+          phone: profile?.phone ?? u.phone,
           role: viewRole ?? role ?? u.role,
           realRole: role ?? u.realRole,
           shopId: shop,
           homeShopId: viewRole == null ? shop : u.homeShopId,
           active: active ?? u.active,
           permissions: permissions ?? u.permissions,
+          lastName: profile?.lastName ?? u.lastName,
+          middleName: profile?.middleName ?? u.middleName,
+          firstName: profile?.firstName ?? u.firstName,
+          activated: u.activated,
+          profileDone: profile != null || u.profileDone,
+          hasPunchCode: hasPunchCode ?? u.hasPunchCode,
+          phoneLinked: phoneLinked ?? u.phoneLinked,
+          createdAt: u.createdAt,
         );
       });
 
@@ -672,6 +743,199 @@ class DemoRepository implements Repository {
   Future<void> setManagerPermissions(String uid, List<String> permissions) =>
       _updateUser(uid, permissions: permissions);
 
+  // ---------------------------------------------------------------- présences
+
+  @override
+  Stream<List<UserProfile>> shopUsers(String shopId) =>
+      _watch(() => _users.where((u) => u.homeShopId == shopId).toList()..sort((a, b) => a.name.compareTo(b.name)));
+
+  @override
+  Stream<List<Attendance>> attendance(String from, String to, {String? uid, String? shopId}) =>
+      _watch(() => _attendance.values
+          .where((a) =>
+              a.day.compareTo(from) >= 0 &&
+              a.day.compareTo(to) < 0 &&
+              (uid == null || a.uid == uid) &&
+              (shopId == null || a.shopId == shopId))
+          .toList());
+
+  @override
+  Stream<AttendanceSettings> attendanceSettings() => _watch(() => _attendanceSettings);
+
+  @override
+  Future<void> saveAttendanceSettings(AttendanceSettings s) => _change(() => _attendanceSettings = s);
+
+  @override
+  Stream<List<RejectedPunch>> rejectedPunches(DateTime since, {String? shopId}) =>
+      _watch(() => _recent(_rejected.where((r) => shopId == null || r.shopId == shopId), (r) => r.at));
+
+  @override
+  Stream<PunchResult> punchResult(String id) => _watch(() => _punchResults[id] ?? const PunchResult());
+
+  @override
+  Stream<List<AttendanceTablet>> tablets() => _watch(() => _tablets.values.toList());
+
+  @override
+  Future<void> disableTablet(String id) => _change(() => _tablets.remove(id));
+
+  @override
+  Future<({String tabletId, String secret})> registerTablet(String shopId, String name) async {
+    final id = _id('tablette');
+    await _change(() => _tablets[id] = AttendanceTablet(id: id, shopId: shopId, name: name, createdAt: DateTime.now()));
+    return (tabletId: id, secret: 'demo');
+  }
+
+  @override
+  Future<List<TeamMember>> tabletTeam(String tabletId, String secret) async => [
+        for (final u in _users)
+          if (u.active && u.isStaff && u.homeShopId == (_me.shopId ?? _tablets[tabletId]?.shopId))
+            TeamMember(uid: u.id, name: u.name, hasPunchCode: u.hasPunchCode),
+      ];
+
+  @override
+  Future<Uint8List?> punchPhoto(String id) async => _punchPhotos[id];
+
+  @override
+  Stream<Uint8List?> userPhoto(String uid) => _watch(() => _userPhotos[uid]);
+
+  @override
+  Future<void> saveUserPhoto(String uid, Uint8List photo) => _change(() => _userPhotos[uid] = photo);
+
+  @override
+  Future<void> setShopLocation(String shopId, {required double lat, required double lng, required int radius}) =>
+      _change(() {
+        final i = _shops.indexWhere((s) => s.id == shopId);
+        _shops[i] = Shop(id: shopId, name: _shops[i].name, city: _shops[i].city, lat: lat, lng: lng, radius: radius);
+      });
+
+  /// Mêmes règles que onPunchCreated, sans les signatures ni la distance.
+  @override
+  String declarePunch(Punch p, {required String by, Uint8List? photo, void Function(Object error)? onError}) {
+    final id = _id('pointage');
+    final user = _users.firstWhere((u) => u.id == p.uid);
+    final day = shopDay(p.at);
+    final old = _attendance['${p.uid}_$day'];
+    final arrival = p.type == PunchType.arrival;
+    final reason = p.method == 'tablet' && p.code != demoPunchCode
+        ? 'Code personnel incorrect.'
+        : arrival && old?.checkIn != null
+            ? 'Arrivée déjà pointée ce jour.'
+            : !arrival && old?.checkOut != null
+                ? 'Départ déjà pointé ce jour.'
+                : null;
+    final flags = [if (p.position == null) 'noGps', if (p.method == 'tablet' && photo == null) 'noPhoto'];
+    _change(() {
+      if (photo != null) _punchPhotos[id] = photo;
+      _punchResults[id] = PunchResult(accepted: reason == null, reason: reason ?? '', flags: flags);
+      if (reason != null) {
+        _rejected.add(RejectedPunch(
+            id: id, userName: user.name, shopId: p.shopId, reason: reason, at: p.at, photoId: photo == null ? null : id));
+        return;
+      }
+      final details = PunchDetails(method: p.method, distance: p.position == null ? null : 12, photoId: photo == null ? null : id);
+      _attendance['${p.uid}_$day'] = Attendance(
+        uid: p.uid,
+        userName: user.name,
+        shopId: p.shopId,
+        day: day,
+        checkIn: arrival ? p.at : old?.checkIn,
+        checkOut: arrival ? old?.checkOut : p.at,
+        arrival: arrival ? details : old?.arrival,
+        departure: arrival ? old?.departure : details,
+        lateMinutes: arrival ? lateMinutes(p.at, _attendanceSettings, p.shopId) : old?.lateMinutes ?? 0,
+        flags: {...?old?.flags, ...flags}.toList(),
+        reviewed: flags.isEmpty && (old?.reviewed ?? false),
+        corrections: old?.corrections ?? const [],
+      );
+    });
+    return id;
+  }
+
+  @override
+  Future<void> correctAttendance({
+    required String uid,
+    required String day,
+    required AttendanceStatus status,
+    required String reason,
+    String? checkIn,
+    String? checkOut,
+  }) =>
+      _change(() {
+        final old = _attendance['${uid}_$day'];
+        final user = _users.firstWhere((u) => u.id == uid);
+        final shopId = old?.shopId ?? user.homeShopId!;
+        DateTime? time(String? t) => status != AttendanceStatus.present || t == null ? null : shopInstant(day, t);
+        final arrival = time(checkIn);
+        _attendance['${uid}_$day'] = Attendance(
+          uid: uid,
+          userName: user.name,
+          shopId: shopId,
+          day: day,
+          status: status,
+          checkIn: arrival,
+          checkOut: time(checkOut),
+          arrival: old?.arrival,
+          departure: old?.departure,
+          lateMinutes: arrival == null ? 0 : lateMinutes(arrival, _attendanceSettings, shopId),
+          flags: old?.flags ?? const [],
+          reviewed: true,
+          corrections: [
+            ...?old?.corrections,
+            AttendanceCorrection(
+              byName: _me.name,
+              at: DateTime.now(),
+              reason: reason,
+              checkInBefore: old?.checkIn,
+              checkOutBefore: old?.checkOut,
+            ),
+          ],
+        );
+      });
+
+  void _seedAttendance(DateTime now, Random random) {
+    DateTime day(int ago) => DateTime.utc(now.year, now.month, now.day - ago);
+    _attendanceSettings = AttendanceSettings(startDay: dayKey(day(60)));
+    _tablets['demo'] =
+        AttendanceTablet(id: 'demo', shopId: 'kolwezi-centre', name: 'Tablette du comptoir', createdAt: day(60));
+    for (final u in _users.where((u) => u.isStaff)) {
+      for (var d = 60; d >= 0; d--) {
+        final key = dayKey(day(d));
+        if (!_attendanceSettings.isWorkingDay(key, u.homeShopId!) || (d > 0 && random.nextInt(14) == 0)) continue;
+        if (d > 0 && random.nextInt(25) == 0) {
+          _attendance['${u.id}_$key'] = Attendance(
+              uid: u.id, userName: u.name, shopId: u.homeShopId!, day: key, status: AttendanceStatus.justified);
+          continue;
+        }
+        final late = random.nextInt(7) == 0;
+        final checkIn = shopInstant(key, '07:45').add(Duration(minutes: random.nextInt(20) + (late ? 35 : 0)));
+        if (checkIn.isAfter(now)) continue;
+        final checkOut = shopInstant(key, '17:00').add(Duration(minutes: random.nextInt(25)));
+        final phone = u.phoneLinked;
+        final far = d < 8 && random.nextInt(9) == 0;
+        final details = PunchDetails(method: phone ? 'phone' : 'tablet', distance: far ? 840 : 5 + random.nextInt(40));
+        _attendance['${u.id}_$key'] = Attendance(
+          uid: u.id,
+          userName: u.name,
+          shopId: u.homeShopId!,
+          day: key,
+          checkIn: checkIn,
+          checkOut: checkOut.isAfter(now) || random.nextInt(25) == 0 ? null : checkOut,
+          arrival: details,
+          departure: details,
+          lateMinutes: lateMinutes(checkIn, _attendanceSettings, u.homeShopId!),
+          flags: far ? const ['far'] : const [],
+        );
+      }
+    }
+    _rejected.add(RejectedPunch(
+        id: _id('pointage'),
+        userName: 'Sarah Kalenga',
+        shopId: 'kolwezi-centre',
+        reason: 'Code personnel incorrect.',
+        at: now.subtract(const Duration(days: 1)),
+        photoId: null));
+  }
+
   // ---------------------------------------------------------------- données de départ
 
   void _seed(DateTime now) {
@@ -684,7 +948,7 @@ class DemoRepository implements Repository {
 
     _shops.addAll(const [
       Shop(id: 'kananga', name: 'Kananga', city: 'Kananga'),
-      Shop(id: 'kolwezi-centre', name: 'Kolwezi Centre', city: 'Kolwezi'),
+      Shop(id: 'kolwezi-centre', name: 'Kolwezi Centre', city: 'Kolwezi', lat: -10.7167, lng: 25.4667),
       Shop(id: 'kolwezi-manika', name: 'Kolwezi Manika', city: 'Kolwezi'),
     ]);
 
@@ -698,9 +962,11 @@ class DemoRepository implements Repository {
       shopId: null,
       active: true,
       permissions: [],
+      hasPunchCode: true,
+      phoneLinked: true,
     ));
     _addUser('Patrick Ilunga', 'gerant@exemple.com', Role.manager, 'kolwezi-centre',
-        permissions: [ManagerPermission.dashboard, ManagerPermission.createProduct]);
+        permissions: [ManagerPermission.dashboard, ManagerPermission.createProduct, ManagerPermission.attendance]);
     _addUser('Joël Kabeya', 'vendeur@exemple.com', Role.seller, 'kolwezi-centre');
     _addUser('Sarah Kalenga', 'magasin@exemple.com', Role.storekeeper, 'kolwezi-centre');
     _addUser('Grâce Mwamba', 'manika@exemple.com', Role.seller, 'kolwezi-manika');
@@ -836,6 +1102,7 @@ class DemoRepository implements Repository {
     _addTransfer('kolwezi-manika', 'kolwezi-centre', [line('cable', 5)], daysAgo(1));
 
     _computeAlerts(now);
+    _seedAttendance(now, random);
   }
 }
 

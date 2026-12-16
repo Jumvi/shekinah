@@ -43,6 +43,8 @@ class SellerMenuScreen extends ConsumerWidget {
             item('Retour ou échange', 'Validé par le propriétaire', Icons.assignment_return_outlined, '/seller/return'),
             const Divider(),
             item('Mes demandes', 'Retours, échanges et dettes envoyés', Icons.fact_check_outlined, '/seller/requests'),
+            const Divider(),
+            item('Mon profil', 'Photo, code de pointage et téléphone', Icons.person_outline, '/seller/profile'),
           ]),
         ),
         const InfoNote(text: 'Pour accorder une dette, choisissez « Dette » au moment du paiement.'),
@@ -128,7 +130,7 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
             tone: Tone.danger,
           ),
         FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: AppColors.navy),
+          style: FilledButton.styleFrom(backgroundColor: AppColors.navy, foregroundColor: Colors.white),
           onPressed: counted == null
               ? null
               : () {

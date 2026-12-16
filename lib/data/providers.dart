@@ -5,9 +5,11 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/attendance.dart';
 import '../core/config.dart';
 import '../core/period.dart';
 import '../models/models.dart';
+import 'punch_device.dart';
 import 'repository.dart';
 
 final repositoryProvider = Provider<Repository>((ref) => Repository(
@@ -134,3 +136,54 @@ final myExpensesTodayProvider = StreamProvider<List<Expense>>((ref) {
   final me = ref.watch(meProvider);
   return ref.watch(repositoryProvider).myExpensesSince(me.id, startOfToday());
 });
+
+// ---------------------------------------------------------------- présences
+
+/// Position, empreinte et clés gardées sur l'appareil ; simulées en mode test.
+final punchDeviceProvider = Provider<PunchDevice>((ref) => PunchDevice());
+
+final attendanceSettingsProvider =
+    StreamProvider<AttendanceSettings>((ref) => ref.watch(repositoryProvider).attendanceSettings());
+
+/// Jours (clés 2026-12-15) : début inclus, fin exclue.
+typedef AttendanceQuery = ({String from, String to, String? uid, String? shopId});
+
+final attendanceProvider = StreamProvider.autoDispose.family<List<Attendance>, AttendanceQuery>(
+    (ref, q) => ref.watch(repositoryProvider).attendance(q.from, q.to, uid: q.uid, shopId: q.shopId));
+
+AttendanceQuery attendanceQuery(Period p, {String? uid, String? shopId}) =>
+    (from: dayKey(p.start), to: dayKey(p.end), uid: uid, shopId: shopId);
+
+/// Équipe visible : tous les comptes pour le propriétaire, sa boutique pour un gérant.
+final teamProvider = StreamProvider.autoDispose<List<UserProfile>>((ref) {
+  final me = ref.watch(meProvider);
+  final repository = ref.watch(repositoryProvider);
+  return (me.isOwner ? repository.users() : repository.shopUsers(me.shopId ?? ''))
+      .map((list) => list.where((u) => u.isStaff).toList());
+});
+
+/// Refus des 7 derniers jours.
+final rejectedPunchesProvider = StreamProvider.autoDispose<List<RejectedPunch>>((ref) {
+  final me = ref.watch(meProvider);
+  return ref.watch(repositoryProvider).rejectedPunches(
+        startOfToday().subtract(const Duration(days: 7)),
+        shopId: me.isOwner ? null : me.shopId,
+      );
+});
+
+final tabletsProvider = StreamProvider.autoDispose<List<AttendanceTablet>>((ref) => ref.watch(repositoryProvider).tablets());
+
+/// Enregistrement de cet appareil comme tablette de pointage, s'il existe.
+final thisTabletProvider = FutureProvider<TabletRegistration?>((ref) => ref.watch(punchDeviceProvider).tablet());
+
+/// Vrai si ce téléphone porte la clé de pointage du compte connecté.
+final phoneReadyProvider = FutureProvider<bool>((ref) async {
+  final me = ref.watch(meProvider);
+  return me.phoneLinked && await ref.watch(punchDeviceProvider).phoneKey(me.id) != null;
+});
+
+final punchPhotoProvider =
+    FutureProvider.autoDispose.family<Uint8List?, String>((ref, id) => ref.watch(repositoryProvider).punchPhoto(id));
+
+final userPhotoProvider =
+    StreamProvider.autoDispose.family<Uint8List?, String>((ref, uid) => ref.watch(repositoryProvider).userPhoto(uid));

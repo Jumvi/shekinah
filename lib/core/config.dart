@@ -17,6 +17,9 @@ const serverUrl = useEmulators ? '' : _serverUrl;
 /// Taille maximale d'une photo de produit ; la même limite est dans firestore.rules.
 const maxPhotoBytes = 700 * 1024;
 
+/// Taille maximale d'une photo de profil ou de pointage ; la même limite est dans firestore.rules.
+const maxSmallPhotoBytes = 200 * 1024;
+
 /// Début d'un `photoUrl` qui désigne une photo rangée dans Firestore (`productPhotos/<id>`).
 const firestorePhotoPrefix = 'firestore:';
 

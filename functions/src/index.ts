@@ -1,3 +1,5 @@
+import {randomBytes} from 'node:crypto';
+
 import {initializeApp} from 'firebase-admin/app';
 import {getAuth} from 'firebase-admin/auth';
 import {DocumentReference, DocumentSnapshot, FieldValue, Timestamp, WriteBatch, getFirestore} from 'firebase-admin/firestore';
@@ -7,6 +9,7 @@ import {CallableRequest, HttpsError, onCall} from 'firebase-functions/v2/https';
 import * as logger from 'firebase-functions/logger';
 import {onSchedule} from 'firebase-functions/v2/scheduler';
 
+import * as attendance from './attendance';
 import {ALERT_MIN_DAYS, ALERT_WINDOW_DAYS, MANAGER_PERMISSIONS, REGION, ROLES, Role, TIME_ZONE} from './config';
 import {ShopFigures, computeProfit} from './profit';
 import {StockLine, aggregateLines, newAverageCost, stockAlert} from './stock';
@@ -365,16 +368,21 @@ export const createStaffUser = onCall(async (req) => {
   const caller = await requireOwnerOrAdmin(req);
   const {name, email, password, phone, role} = req.data as Record<string, string>;
   const shopId = (req.data?.shopId as string | null | undefined) || null;
-  if (!name || !email || !password || !role) throw new HttpsError('invalid-argument', 'Champs manquants.');
+  if (!name || !email || !role) throw new HttpsError('invalid-argument', 'Champs manquants.');
   if (!ROLES.includes(role as Role)) throw new HttpsError('invalid-argument', 'Rôle invalide.');
   if (caller.realRole !== 'admin' && !SHOP_ROLES.includes(role as Role)) {
     throw new HttpsError('permission-denied', 'Seul le super admin crée des propriétaires ou des admins.');
   }
-  if (password.length < 8) throw new HttpsError('invalid-argument', 'Mot de passe de 8 caractères minimum.');
+  // Sans mot de passe, la personne active son compte avec le code à 6 chiffres. Les anciennes versions
+  // de l'application envoient encore un mot de passe provisoire.
+  if (password && password.length < 8) throw new HttpsError('invalid-argument', 'Mot de passe de 8 caractères minimum.');
   await checkShop(role as Role, shopId);
 
-  const user = await getAuth().createUser({email, password, displayName: name});
-  await db.collection('users').doc(user.uid).set({
+  const user = await getAuth().createUser({email, password: password || randomBytes(24).toString('base64'), displayName: name});
+  const code = password ? null : attendance.newActivationCode();
+  const batch = db.batch();
+  if (code) batch.set(secretsOf(user.uid), {activation: activationFor(code)});
+  batch.set(db.collection('users').doc(user.uid), {
     name,
     email,
     phone: phone ?? '',
@@ -383,9 +391,12 @@ export const createStaffUser = onCall(async (req) => {
     active: true,
     permissions: [],
     ...(role === 'admin' ? {viewRole: 'admin', viewShopId: null} : {}),
+    activated: !code,
+    profileDone: false,
     createdAt: FieldValue.serverTimestamp(),
   });
-  return {uid: user.uid};
+  await batch.commit();
+  return {uid: user.uid, code};
 });
 
 async function checkShop(role: Role, shopId: string | null) {
@@ -395,17 +406,24 @@ async function checkShop(role: Role, shopId: string | null) {
   if (!shop.exists) throw new HttpsError('not-found', 'Boutique introuvable.');
 }
 
+/** Compte que le propriétaire ou l'admin peut gérer : jamais le sien, ni un propriétaire ou un admin pour un propriétaire. */
+async function manageableUser(caller: Caller, uid: unknown): Promise<DocumentSnapshot> {
+  if (typeof uid !== 'string' || !uid) throw new HttpsError('invalid-argument', 'uid requis.');
+  if (uid === caller.uid) throw new HttpsError('failed-precondition', 'Action impossible sur votre propre compte.');
+  const target = await db.collection('users').doc(uid).get();
+  if (!target.exists) throw new HttpsError('not-found', 'Compte introuvable.');
+  if (caller.realRole !== 'admin' && ['admin', 'owner'].includes(target.get('role'))) {
+    throw new HttpsError('permission-denied', 'Seul le super admin peut gérer ce compte.');
+  }
+  return target;
+}
+
 /** Suspendre ou réactiver un compte. */
 export const setUserActive = onCall(async (req) => {
   const caller = await requireOwnerOrAdmin(req);
   const {uid, active} = req.data as {uid: string; active: boolean};
-  if (!uid || typeof active !== 'boolean') throw new HttpsError('invalid-argument', 'uid et active requis.');
-  if (uid === caller.uid) throw new HttpsError('failed-precondition', 'Vous ne pouvez pas suspendre votre propre compte.');
-  const target = await db.collection('users').doc(uid).get();
-  if (!target.exists) throw new HttpsError('not-found', 'Compte introuvable.');
-  if (caller.realRole !== 'admin' && ['admin', 'owner'].includes(target.get('role'))) {
-    throw new HttpsError('permission-denied', 'Seul le super admin peut suspendre ce compte.');
-  }
+  if (typeof active !== 'boolean') throw new HttpsError('invalid-argument', 'active requis.');
+  const target = await manageableUser(caller, uid);
   await getAuth().updateUser(uid, {disabled: !active});
   if (!active) await getAuth().revokeRefreshTokens(uid);
   await target.ref.update({active});
@@ -591,4 +609,329 @@ export const refreshStockAlerts = onCall(async (req) => {
     throw new HttpsError('permission-denied', 'Non autorisé.');
   }
   return {count: await computeStockAlerts()};
+});
+
+// ---------------------------------------------------------------------------
+// Première connexion et profil
+// ---------------------------------------------------------------------------
+
+/** Codes et clés d'un compte : jamais lisibles par l'application (voir firestore.rules). */
+const secretsOf = (uid: string): DocumentReference => db.collection('userSecrets').doc(uid);
+
+const activationFor = (code: string) => ({
+  ...attendance.hashCode(code),
+  fails: 0,
+  expiresAt: Timestamp.fromMillis(Date.now() + attendance.ACTIVATION_DAYS * 86400_000),
+});
+
+/** Nouveau code de première connexion ; l'ancien ne marche plus. Sert aussi si le mot de passe est perdu. */
+export const resetActivationCode = onCall(async (req) => {
+  const caller = await requireOwnerOrAdmin(req);
+  const target = await manageableUser(caller, req.data?.uid);
+  if (target.get('active') !== true) throw new HttpsError('failed-precondition', 'Ce compte est suspendu.');
+  const code = attendance.newActivationCode();
+  await secretsOf(target.id).set({activation: activationFor(code)}, {merge: true});
+  return {code};
+});
+
+/** Première connexion, sans session : e-mail et code contre un mot de passe choisi par la personne. */
+export const activateAccount = onCall(async (req) => {
+  const {email, code, password} = (req.data ?? {}) as Record<string, unknown>;
+  if (typeof email !== 'string' || typeof code !== 'string' || typeof password !== 'string') {
+    throw new HttpsError('invalid-argument', 'Champs manquants.');
+  }
+  if (password.length < 8) throw new HttpsError('invalid-argument', 'Mot de passe de 8 caractères minimum.');
+  // Même réponse dans tous les cas, pour ne pas révéler quelles adresses sont enregistrées.
+  const refused = () =>
+    new HttpsError('permission-denied', 'E-mail ou code incorrect, ou code expiré. Après 5 essais, demandez un nouveau code.');
+
+  const user = await getAuth().getUserByEmail(email.trim()).catch(() => null);
+  if (!user || user.disabled) throw refused();
+  const valid = await db.runTransaction(async (tx) => {
+    const ref = secretsOf(user.uid);
+    const activation = (await tx.get(ref)).get('activation');
+    if (!activation || activation.fails >= attendance.MAX_CODE_FAILS || activation.expiresAt.toMillis() < Date.now()) return false;
+    if (!attendance.codeMatches(code, activation)) {
+      tx.update(ref, {'activation.fails': FieldValue.increment(1)});
+      return false;
+    }
+    tx.update(ref, {activation: FieldValue.delete()});
+    return true;
+  });
+  if (!valid) throw refused();
+  await getAuth().updateUser(user.uid, {password});
+  await getAuth().revokeRefreshTokens(user.uid);
+  await db.collection('users').doc(user.uid).update({activated: true});
+  return {ok: true};
+});
+
+/** Chacun complète son nom et son téléphone ; le rôle et la boutique restent décidés par le propriétaire. */
+export const updateMyProfile = onCall(async (req) => {
+  const caller = await requireCaller(req);
+  const text = (v: unknown) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ').slice(0, 60) : '');
+  const lastName = text(req.data?.lastName), middleName = text(req.data?.middleName);
+  const firstName = text(req.data?.firstName), phone = text(req.data?.phone);
+  if (!lastName || !firstName) throw new HttpsError('invalid-argument', 'Nom et prénom obligatoires.');
+  const name = `${firstName} ${lastName}`;
+  await db.collection('users').doc(caller.uid).update({lastName, middleName, firstName, phone, name, profileDone: true});
+  await getAuth().updateUser(caller.uid, {displayName: name});
+  return {name};
+});
+
+/**
+ * Le code de pointage et le téléphone identifient la personne : sur une tablette restée ouverte, un
+ * collègue ne doit pas pouvoir les changer. Le mot de passe doit avoir été saisi il y a moins de 10 minutes.
+ */
+function requireRecentLogin(req: CallableRequest) {
+  const authTime = Number(req.auth?.token.auth_time ?? 0) * 1000;
+  if (Date.now() - authTime > 10 * 60_000) throw new HttpsError('failed-precondition', 'Saisissez à nouveau votre mot de passe.');
+}
+
+async function requireStaff(req: CallableRequest): Promise<Caller> {
+  const c = await requireCaller(req);
+  if (!SHOP_ROLES.includes(c.realRole)) throw new HttpsError('permission-denied', 'Réservé au personnel des boutiques.');
+  return c;
+}
+
+export const setPunchCode = onCall(async (req) => {
+  const caller = await requireStaff(req);
+  requireRecentLogin(req);
+  const code = req.data?.code;
+  if (!attendance.isPunchCode(code)) throw new HttpsError('invalid-argument', 'Choisissez 4 chiffres moins faciles à deviner.');
+  const batch = db.batch();
+  batch.set(secretsOf(caller.uid), {punch: attendance.hashCode(code), punchFails: 0, punchLockedUntil: null}, {merge: true});
+  batch.update(db.collection('users').doc(caller.uid), {hasPunchCode: true});
+  await batch.commit();
+  return {ok: true};
+});
+
+/** Lie un téléphone au compte. Un téléphone par personne, une personne par téléphone. */
+export const linkPhone = onCall(async (req) => {
+  const caller = await requireStaff(req);
+  requireRecentLogin(req);
+  const installId = req.data?.installId;
+  if (typeof installId !== 'string' || !/^[0-9a-f]{32}$/.test(installId)) throw new HttpsError('invalid-argument', 'Téléphone non reconnu.');
+  const key = attendance.newSecret();
+  await db.runTransaction(async (tx) => {
+    const mine = await tx.get(secretsOf(caller.uid));
+    const users = await tx.get(db.collection('userSecrets').where('phone.installId', '==', installId));
+    if (users.docs.some((d) => d.id !== caller.uid)) {
+      throw new HttpsError('already-exists', 'Ce téléphone est déjà lié à un autre employé.');
+    }
+    const linked = mine.get('phone.installId');
+    if (linked && linked !== installId) {
+      throw new HttpsError('already-exists', 'Un autre téléphone est déjà lié à votre compte. Demandez au propriétaire de le retirer.');
+    }
+    tx.set(mine.ref, {phone: {installId, key, linkedAt: FieldValue.serverTimestamp()}}, {merge: true});
+    tx.update(db.collection('users').doc(caller.uid), {phoneLinked: true});
+  });
+  return {key};
+});
+
+/** Téléphone perdu ou remplacé : la personne pourra en lier un autre. */
+export const unlinkPhone = onCall(async (req) => {
+  const caller = await requireOwnerOrAdmin(req);
+  const target = await manageableUser(caller, req.data?.uid);
+  const batch = db.batch();
+  batch.set(secretsOf(target.id), {phone: FieldValue.delete()}, {merge: true});
+  batch.update(target.ref, {phoneLinked: false});
+  await batch.commit();
+  return {ok: true};
+});
+
+// ---------------------------------------------------------------------------
+// Présences
+// ---------------------------------------------------------------------------
+
+/** Le propriétaire enregistre la tablette d'une boutique ; la clé signe les QR et les pointages. */
+export const registerTablet = onCall(async (req) => {
+  const caller = await requireOwner(req);
+  const {shopId, name} = (req.data ?? {}) as Record<string, string>;
+  if (!shopId || !(await db.collection('shops').doc(shopId).get()).exists) throw new HttpsError('not-found', 'Boutique introuvable.');
+  const ref = db.collection('attendanceDevices').doc();
+  const secret = attendance.newSecret();
+  const batch = db.batch();
+  batch.set(ref, {
+    shopId,
+    name: String(name || 'Tablette').slice(0, 60),
+    active: true,
+    createdBy: caller.uid,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+  batch.set(db.collection('deviceSecrets').doc(ref.id), {secret});
+  await batch.commit();
+  return {tabletId: ref.id, secret};
+});
+
+/** Personnes à afficher sur la tablette : nom seulement, jamais l'e-mail ni le téléphone. */
+export const tabletTeam = onCall(async (req) => {
+  await requireCaller(req);
+  const {tabletId, at, signature} = (req.data ?? {}) as Record<string, string>;
+  const tablet = await loadTablet(tabletId);
+  if (!tablet || !attendance.signatureMatches(tablet.secret, `team.${tabletId}.${at}`, signature)) {
+    throw new HttpsError('permission-denied', 'Cette tablette n’est plus enregistrée.');
+  }
+  const team = await db.collection('users').where('shopId', '==', tablet.shopId).get();
+  return {
+    team: team.docs
+      .filter((d) => d.get('active') === true && SHOP_ROLES.includes(d.get('role')))
+      .map((d) => ({uid: d.id, name: d.get('name') ?? '', hasPunchCode: d.get('hasPunchCode') === true})),
+  };
+});
+
+async function loadTablet(id: unknown): Promise<{shopId: string; secret: string} | null> {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9]{1,64}$/.test(id)) return null;
+  const [device, secret] = await db.getAll(db.collection('attendanceDevices').doc(id), db.collection('deviceSecrets').doc(id));
+  if (device.get('active') !== true || !secret.exists) return null;
+  return {shopId: device.get('shopId'), secret: secret.get('secret')};
+}
+
+/** Vérifie un pointage déclaré et l'applique à la journée de la personne. */
+export const onPunchCreated = onDocumentCreated('attendancePunches/{punchId}', async (event) => {
+  const snap = event.data;
+  if (!snap) return;
+  const tabletId = snap.get('method') === 'phone' ? attendance.parseQr(snap.get('qr'))?.tabletId : snap.get('tabletId');
+  const tablet = await loadTablet(tabletId);
+
+  await db.runTransaction(async (tx) => {
+    const punch = await tx.get(snap.ref);
+    if (!punch.exists || punch.get('applied') === true) return;
+    const p = punch.data()!;
+    const atMs: number = p.at.toMillis();
+    const receivedMs: number = p.createdAt.toMillis();
+    const day = attendance.shopDay(atMs);
+    const userRef = db.collection('users').doc(String(p.uid));
+    const dayRef = db.collection('attendance').doc(`${p.uid}_${day}`);
+    const [user, secrets, current, shop, settings] = await tx.getAll(
+      userRef, secretsOf(userRef.id), dayRef, db.collection('shops').doc(p.shopId), db.collection('settings').doc('attendance'),
+    );
+
+    // Le code personnel est effacé dans tous les cas.
+    const close = (data: Record<string, unknown>) =>
+      tx.update(punch.ref, {code: FieldValue.delete(), applied: true, day, userName: user.get('name') ?? '', ...data});
+    const reject = (reason: string) => close({result: 'rejected', reason});
+
+    if (user.get('active') !== true || !SHOP_ROLES.includes(user.get('role'))) return void reject('Compte inactif.');
+    if (!tablet) return void reject('Tablette non enregistrée.');
+    if (tablet.shopId !== p.shopId || user.get('shopId') !== p.shopId) return void reject('Cette personne n’est pas de cette boutique.');
+    if (atMs - receivedMs > attendance.CLOCK_GAP_MS) return void reject('L’heure de l’appareil est en avance.');
+
+    if (p.method === 'phone') {
+      const qr = attendance.parseQr(p.qr)!;
+      if (!attendance.signatureMatches(tablet.secret, attendance.qrMessage(qr.tabletId, qr.step), qr.signature)) return void reject('QR non valable.');
+      if (!attendance.qrIsFresh(qr.step, atMs, receivedMs)) return void reject('QR expiré. Vérifiez l’heure de la tablette et du téléphone.');
+      if (!attendance.signatureMatches(secrets.get('phone.key'), attendance.punchMessage(p.uid, p.type, atMs, p.qr), p.signature)) {
+        return void reject('Ce téléphone n’est pas celui de l’employé.');
+      }
+    } else {
+      if (!attendance.signatureMatches(tablet.secret, attendance.punchMessage(p.uid, p.type, atMs, p.tabletId), p.signature)) {
+        return void reject('Tablette non reconnue.');
+      }
+      if ((secrets.get('punchLockedUntil')?.toMillis() ?? 0) > receivedMs) return void reject('Trop de codes faux. Réessayez dans 15 minutes.');
+      if (!secrets.get('punch')) return void reject('Aucun code personnel : à choisir dans « Mon profil ».');
+      if (!attendance.codeMatches(p.code, secrets.get('punch'))) {
+        const fails = Number(secrets.get('punchFails') ?? 0) + 1;
+        const locked = fails >= attendance.MAX_CODE_FAILS;
+        tx.update(secrets.ref, {
+          punchFails: locked ? 0 : fails,
+          punchLockedUntil: locked ? Timestamp.fromMillis(receivedMs + attendance.PUNCH_LOCK_MS) : null,
+        });
+        return void reject('Code personnel incorrect.');
+      }
+      if (secrets.get('punchFails')) tx.update(secrets.ref, {punchFails: 0});
+    }
+
+    const ms = (field: string): number | null => current.get(field)?.toMillis() ?? null;
+    const conflict = attendance.punchConflict(p.type, atMs, ms('checkIn'), ms('checkOut'));
+    if (conflict) return void reject(conflict);
+
+    const {flags, distance} = attendance.punchFlags({
+      position: p.position ?? null, shop: shop.data() ?? {}, atMs, receivedMs, method: p.method, hasPhoto: p.hasPhoto === true,
+    });
+    const schedule = attendance.scheduleFor(settings.data(), p.shopId);
+    const details = {at: p.at, receivedAt: p.createdAt, method: p.method, distance, photoId: p.hasPhoto === true ? punch.id : null};
+    tx.set(dayRef, {
+      uid: p.uid,
+      userName: user.get('name') ?? '',
+      shopId: p.shopId,
+      day,
+      status: 'present',
+      ...(p.type === 'in'
+        ? {checkIn: p.at, in: details, lateMinutes: attendance.lateMinutes(atMs, schedule, settings.get('closedDays') ?? [])}
+        : {checkOut: p.at, out: details}),
+      ...(flags.length ? {flags: FieldValue.arrayUnion(...flags), reviewed: false} : {}),
+      updatedAt: FieldValue.serverTimestamp(),
+    }, {merge: true});
+    close({result: 'accepted', flags});
+  });
+});
+
+/** Correction par le propriétaire, ou par un gérant autorisé pour un autre membre de sa boutique. */
+export const correctAttendance = onCall(async (req) => {
+  const caller = await requireCaller(req);
+  const {uid, day, status, checkIn, checkOut, reason} = (req.data ?? {}) as Record<string, string | null>;
+  const isManager = caller.role === 'manager' && caller.permissions.includes('attendance');
+  if (caller.role !== 'owner' && !isManager) throw new HttpsError('permission-denied', 'Non autorisé.');
+  if (!uid || !attendance.isDay(day) || !['present', 'justified', 'absent'].includes(status ?? '')) {
+    throw new HttpsError('invalid-argument', 'Champs manquants.');
+  }
+  if (day > attendance.shopDay(Date.now())) throw new HttpsError('invalid-argument', 'Ce jour n’est pas encore arrivé.');
+  if (!reason?.trim()) throw new HttpsError('invalid-argument', 'Indiquez le motif de la correction.');
+  if (uid === caller.uid) throw new HttpsError('permission-denied', 'Vous ne pouvez pas corriger vos propres pointages.');
+  const present = status === 'present';
+  if (present && !attendance.isTime(checkIn)) throw new HttpsError('invalid-argument', 'Heure d’arrivée invalide.');
+  if (present && checkOut && (!attendance.isTime(checkOut) || checkOut < checkIn!)) {
+    throw new HttpsError('invalid-argument', 'Heure de départ invalide.');
+  }
+
+  const ref = db.collection('attendance').doc(`${uid}_${day}`);
+  await db.runTransaction(async (tx) => {
+    const [user, current, settings] = await tx.getAll(
+      db.collection('users').doc(uid), ref, db.collection('settings').doc('attendance'),
+    );
+    if (!user.exists || !SHOP_ROLES.includes(user.get('role'))) throw new HttpsError('not-found', 'Employé introuvable.');
+    const shopId: string = current.get('shopId') ?? user.get('shopId');
+    if (isManager && shopId !== caller.shopId) throw new HttpsError('permission-denied', 'Cet employé n’est pas de votre boutique.');
+    const time = (t: string | null) => (present && t ? Timestamp.fromMillis(attendance.shopTimeMs(day, t)) : null);
+    const arrival = time(checkIn);
+    tx.set(ref, {
+      uid,
+      userName: user.get('name') ?? '',
+      shopId,
+      day,
+      status,
+      checkIn: arrival,
+      checkOut: time(checkOut),
+      lateMinutes: arrival
+        ? attendance.lateMinutes(arrival.toMillis(), attendance.scheduleFor(settings.data(), shopId), settings.get('closedDays') ?? [])
+        : 0,
+      reviewed: true,
+      // Les anciennes valeurs restent dans le document.
+      corrections: FieldValue.arrayUnion({
+        by: caller.uid,
+        byName: caller.name,
+        at: Timestamp.now(),
+        reason: reason.trim().slice(0, 300),
+        before: {
+          status: current.get('status') ?? null,
+          checkIn: current.get('checkIn') ?? null,
+          checkOut: current.get('checkOut') ?? null,
+        },
+      }),
+      updatedAt: FieldValue.serverTimestamp(),
+    }, {merge: true});
+  });
+  return {ok: true};
+});
+
+/** Les photos de pointage ne servent qu'à vérifier : supprimées après 60 jours. */
+export const cleanPunchPhotos = onSchedule({schedule: 'every day 03:00', timeZone: TIME_ZONE}, async () => {
+  const limit = Timestamp.fromMillis(Date.now() - attendance.PHOTO_DAYS * 86400_000);
+  for (;;) {
+    const old = await db.collection('punchPhotos').where('createdAt', '<', limit).limit(200).select().get();
+    if (old.empty) return;
+    const batch = db.batch();
+    old.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  }
 });

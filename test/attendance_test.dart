@@ -1,0 +1,159 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gestion_boutiques/app/app_root.dart';
+import 'package:gestion_boutiques/app/router.dart';
+import 'package:gestion_boutiques/core/attendance.dart';
+import 'package:gestion_boutiques/data/demo_repository.dart';
+import 'package:gestion_boutiques/data/providers.dart';
+import 'package:gestion_boutiques/main.dart';
+import 'package:gestion_boutiques/models/models.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:intl/intl.dart' show Intl;
+
+void main() {
+  setUpAll(() {
+    Intl.defaultLocale = 'fr_FR';
+    return initializeDateFormatting('fr_FR');
+  });
+
+  // Même valeur dans functions/src/attendance.test.ts : les deux langages doivent signer pareil.
+  test('signature identique à celle du serveur', () {
+    expect(signMessage('secret', 'tab1.59000000'), 'b7ba72e35aa2603b066bf20ba908ca7d');
+    final at = DateTime.fromMillisecondsSinceEpoch(59000000 * 30000);
+    expect(tabletQr('tab1', 'secret', at), 'GB1.tab1.59000000.b7ba72e35aa2603b066bf20ba908ca7d');
+    expect(tabletQr('tab1', 'secret', at.add(const Duration(seconds: 30))), isNot(tabletQr('tab1', 'secret', at)));
+  });
+
+  test('heure de la boutique, quel que soit le fuseau', () {
+    expect(shopDay(DateTime.utc(2026, 12, 15, 21, 59)), '2026-12-15');
+    expect(shopDay(DateTime.utc(2026, 12, 15, 22)), '2026-12-16');
+    expect(shopTime(shopInstant('2026-12-15', '08:05')), '08:05');
+  });
+
+  group('résumé du mois', () {
+    const settings = AttendanceSettings(startDay: '2026-12-07', closedDays: ['2026-12-10']);
+    UserProfile user({bool active = true, DateTime? createdAt}) => UserProfile(
+        id: 'u', name: 'U', email: '', phone: '', role: Role.seller, shopId: 'k', homeShopId: 'k', active: active,
+        permissions: const [], createdAt: createdAt);
+    Attendance worked(String day, {String? out = '17:00', int late = 0}) => Attendance(
+        uid: 'u', userName: 'U', shopId: 'k', day: day, lateMinutes: late,
+        checkIn: shopInstant(day, '08:00'), checkOut: out == null ? null : shopInstant(day, out));
+    AttendanceSummary sum(List<Attendance> records, {UserProfile? u}) => summarizeAttendance(
+        user: u ?? user(), records: records, settings: settings,
+        from: DateTime(2026, 12), to: DateTime(2027, 1), now: shopInstant('2026-12-15', '10:00'));
+
+    test('absences : mise en service, jour fermé, dimanche et jour en cours exclus', () {
+      expect(sum([]).absentDays, ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-11', '2026-12-12', '2026-12-14']);
+      expect(sum([], u: user(createdAt: DateTime.utc(2026, 12, 11, 9))).absentDays, ['2026-12-11', '2026-12-12', '2026-12-14']);
+      expect(sum([], u: user(active: false)).absent, 0);
+    });
+
+    test('heures, retards, départ oublié', () {
+      final s = sum([worked('2026-12-07'), worked('2026-12-08', late: 20), worked('2026-12-09', out: null), worked('2026-12-15', out: null)]);
+      expect(s.present, 4);
+      expect(s.worked, const Duration(hours: 18));
+      expect((s.late, s.lateMinutes), (1, 20));
+      expect(s.incomplete, 1, reason: 'la journée en cours n’est pas incomplète');
+      expect(s.absent, 3);
+    });
+
+    test('absence justifiée et absence décidée par un responsable', () {
+      final s = sum(const [
+        Attendance(uid: 'u', userName: 'U', shopId: 'k', day: '2026-12-07', status: AttendanceStatus.justified),
+        Attendance(uid: 'u', userName: 'U', shopId: 'k', day: '2026-12-08', status: AttendanceStatus.absent),
+      ]);
+      expect((s.present, s.justified, s.absent), (0, 1, 5));
+    });
+
+    test('retard : même règle que le serveur', () {
+      expect(lateMinutes(shopInstant('2026-12-15', '08:15'), settings, 'k'), 0);
+      expect(lateMinutes(shopInstant('2026-12-15', '08:16'), settings, 'k'), 16);
+      expect(lateMinutes(shopInstant('2026-12-20', '10:00'), settings, 'k'), 0);
+      expect(lateMinutes(shopInstant('2026-12-10', '10:00'), settings, 'k'), 0);
+    });
+  });
+
+  test('mode test : arrivée, doublon, code faux, correction', () async {
+    final r = DemoRepository();
+    final at = DateTime.now();
+    Punch punch({PunchType type = PunchType.arrival, String code = demoPunchCode}) => Punch(
+        uid: demoUserId, shopId: 'kolwezi-centre', type: type, at: at, signature: '', tabletId: 'demo', code: code);
+    Future<PunchResult> send(Punch p) => r.punchResult(r.declarePunch(p, by: demoUserId)).first;
+    Future<Attendance> today() async =>
+        (await r.attendance(shopDay(at), '9999', uid: demoUserId).first).single;
+
+    expect((await send(punch(code: '0000'))).accepted, isFalse);
+    expect((await send(punch())).accepted, isTrue);
+    expect((await today()).needsReview, isTrue);
+    expect((await send(punch())).reason, contains('déjà'));
+    await r.correctAttendance(
+        uid: (await r.shopUsers('kananga').first).first.id, day: shopDay(at), status: AttendanceStatus.justified, reason: 'Malade');
+    final fixed = (await r.attendance(shopDay(at), '9999', shopId: 'kananga').first).single;
+    expect(fixed.status, AttendanceStatus.justified);
+    expect(fixed.corrections.last.reason, 'Malade');
+  });
+
+  test('mode test : les données montrent des absences, des retards et des points à vérifier', () async {
+    final now = DateTime(2026, 12, 15, 14);
+    final r = DemoRepository(now: now);
+    final settings = await r.attendanceSettings().first;
+    final records = await r.attendance('2026-11-01', '2026-12-16').first;
+    final sums = [
+      for (final u in (await r.users().first).where((u) => u.isStaff))
+        summarizeAttendance(
+            user: u, records: records, settings: settings, from: DateTime(2026, 11), to: DateTime(2026, 12, 16), now: now),
+    ];
+    expect(sums.any((s) => s.absent > 0), isTrue);
+    expect(sums.any((s) => s.justified > 0), isTrue);
+    expect(sums.any((s) => s.late > 0), isTrue);
+    expect(sums.any((s) => s.toReview > 0), isTrue);
+  });
+
+  for (final size in [const Size(400, 850), const Size(820, 1180), const Size(1400, 1000)]) {
+    testWidgets('les écrans de présence s’ouvrent en ${size.width.round()} px', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(const AppRoot(startInDemo: true, child: GestionBoutiquesApp()));
+      await tester.pump(const Duration(milliseconds: 500));
+      final container = ProviderScope.containerOf(tester.element(find.byType(GestionBoutiquesApp)));
+
+      Future<void> open(Role role, String path, String expected) async {
+        await container.read(repositoryProvider).setView(demoUserId, role, 'kolwezi-centre');
+        await tester.pump(const Duration(milliseconds: 500));
+        container.read(routerProvider).go(path);
+        for (var i = 0; i < 4; i++) {
+          await tester.pump(const Duration(milliseconds: 400));
+        }
+        final error = tester.takeException();
+        expect(error == null || '$error'.contains('overflowed'), isTrue, reason: '$path : $error');
+        expect(find.textContaining(expected), findsWidgets, reason: path);
+      }
+
+      await open(Role.seller, '/seller/attendance', 'Pointer mon arrivée');
+      await tester.tap(find.text('Pointer mon arrivée'));
+      for (var i = 0; i < 4; i++) {
+        // La réponse passe par un flux qui se ferme hors de l'horloge simulée.
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+      expect(find.textContaining('Arrivée enregistrée'), findsOneWidget);
+      await tester.tap(find.text('Fermer'));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Pointer mon départ'), findsOneWidget);
+
+      await open(Role.seller, '/seller/profile', 'Code personnel choisi');
+      await open(Role.seller, '/seller/tablet', 'Joël Kabeya');
+      await open(Role.manager, '/stock/team', 'Sarah Kalenga');
+      await open(Role.owner, '/owner/attendance/settings', 'Horaire général');
+      await open(Role.owner, '/owner/attendance', 'présents sur');
+      await tester.tap(find.text('Rapport du mois'));
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+      expect(find.text('5 employés'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+}

@@ -25,7 +25,8 @@ service cloud.firestore {
 
     // ---------- Comptes ----------
     match /users/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || isOwner() || isAdmin());
+      allow read: if signedIn() && (request.auth.uid == uid || isOwner() || isAdmin()
+        || (hasPerm('attendance') && resource.data.shopId == myShop()));
       // Création, suspension et changement de rôle passent par les Cloud Functions ; le propriétaire
       // et l'admin peuvent modifier les autorisations du gérant et les infos d'affichage.
       // L'admin change lui-même sa vue (viewRole, viewShopId).
@@ -38,6 +39,63 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewRole', 'viewShopId'])
           && request.resource.data.viewRole in ['admin', 'owner', 'manager', 'storekeeper', 'seller']
         );
+      allow create, delete: if false;
+    }
+
+    // Photo de profil réduite : chacun la sienne.
+    match /userPhotos/{uid} {
+      allow read: if active();
+      allow create, update: if active() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['data'])
+        && request.resource.data.data is bytes
+        && request.resource.data.data.size() <= 200 * 1024;
+      allow delete: if false;
+    }
+    // Codes, téléphones liés et clés des tablettes : Functions uniquement.
+    match /userSecrets/{uid} { allow read, write: if false; }
+    match /deviceSecrets/{id} { allow read, write: if false; }
+
+    // ---------- Présences ----------
+    // L'application déclare un pointage ; la Function onPunchCreated le vérifie et tient `attendance`.
+    function readsTeam(shopId) { return isOwner() || (hasPerm('attendance') && shopId == myShop()); }
+    match /attendance/{dayId} {
+      allow read: if active() && (resource.data.uid == request.auth.uid || readsTeam(resource.data.shopId));
+      allow write: if false;
+    }
+    match /attendancePunches/{punchId} {
+      // Les pointages refusés sont visibles du responsable ; le code personnel en est déjà effacé.
+      allow read: if active() && (resource.data.createdBy == request.auth.uid
+        || (resource.data.result == 'rejected' && readsTeam(resource.data.shopId)));
+      allow create: if active()
+        && request.resource.data.keys().hasOnly(['uid', 'shopId', 'type', 'method', 'at', 'position', 'hasPhoto', 'qr',
+            'tabletId', 'code', 'signature', 'createdBy', 'applied', 'createdAt'])
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.shopId == myShop()
+        && request.resource.data.type in ['in', 'out']
+        && (request.resource.data.method == 'tablet'
+          || (request.resource.data.method == 'phone' && request.resource.data.uid == request.auth.uid))
+        && request.resource.data.uid is string
+        && request.resource.data.at is timestamp
+        && request.resource.data.applied == false
+        && createdNow();
+      allow update, delete: if false;
+    }
+    match /punchPhotos/{punchId} {
+      allow read: if active() && readsTeam(resource.data.shopId);
+      allow create: if active()
+        && request.resource.data.keys().hasOnly(['data', 'shopId', 'createdBy', 'createdAt'])
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.shopId == myShop()
+        && request.resource.data.data is bytes
+        && request.resource.data.data.size() <= 200 * 1024
+        && createdNow();
+      allow update, delete: if false;
+    }
+    match /attendanceDevices/{id} {
+      allow read: if isOwner();
+      // Enregistrement par la Function registerTablet ; le propriétaire peut seulement la désactiver.
+      allow update: if isOwner() && request.resource.data.active == false
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active']);
       allow create, delete: if false;
     }
 

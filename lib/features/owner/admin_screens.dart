@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/theme.dart';
 import '../../core/data_table_card.dart';
@@ -40,6 +42,9 @@ class MoreScreen extends ConsumerWidget {
           child: Column(children: [
             item('Utilisateurs', '${users.where((u) => u.active).length} comptes actifs', Icons.people_outline,
                 () => context.push('/owner/users')),
+            const Divider(),
+            item('Présences', 'Pointages, retards, absences et horaires', Icons.how_to_reg_outlined,
+                () => context.push('/owner/attendance')),
             const Divider(),
             item('Autorisations du gérant', 'Fonctions ouvertes au gérant', Icons.lock_open_outlined,
                 () => context.push('/owner/permissions')),
@@ -135,6 +140,24 @@ class UsersScreen extends ConsumerWidget {
             );
           }
 
+          // Code de connexion et téléphone, pour les comptes que l'on peut gérer.
+          Widget actions(UserProfile u) {
+            final protected = u.realRole == Role.admin || u.realRole == Role.owner;
+            if (u.id == me.id || protected || !u.active) return toggle(u);
+            return Row(mainAxisSize: MainAxisSize.min, children: [
+              if (!u.activated) const Tag('Jamais connecté', tone: Tone.warning),
+              toggle(u),
+              PopupMenuButton<String>(
+                tooltip: 'Autres actions',
+                onSelected: (a) => a == 'code' ? _newCode(context, ref, u) : _unlinkPhone(context, ref, u),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'code', child: Text('Nouveau code de connexion')),
+                  if (u.phoneLinked) const PopupMenuItem(value: 'phone', child: Text('Retirer son téléphone de pointage')),
+                ],
+              ),
+            ]);
+          }
+
           Widget person(UserProfile u) => Row(mainAxisSize: MainAxisSize.min, children: [
                 CircleAvatar(
                   radius: 17,
@@ -161,7 +184,7 @@ class UsersScreen extends ConsumerWidget {
                 TableCol('Utilisateur', person, sortKey: (u) => u.name.toLowerCase()),
                 TableCol('Rôle', (u) => Text(roleLabel(u.realRole)), sortKey: (u) => u.realRole.index),
                 TableCol('Boutique', (u) => Text(names[u.homeShopId] ?? '—'), sortKey: (u) => names[u.homeShopId] ?? ''),
-                TableCol('Actif', toggle, sortKey: (u) => u.active ? 0 : 1),
+                TableCol('Actif', actions, sortKey: (u) => u.active ? 0 : 1),
               ],
               mobileTile: (u) => AppCard(
                 child: Row(children: [
@@ -173,7 +196,7 @@ class UsersScreen extends ConsumerWidget {
                           style: const TextStyle(color: AppColors.muted, fontSize: 12)),
                     ]),
                   ),
-                  toggle(u),
+                  actions(u),
                 ]),
               ),
             ),
@@ -183,6 +206,85 @@ class UsersScreen extends ConsumerWidget {
       ),
     );
   }
+}
+
+Future<bool> _confirm(BuildContext context, String title, String text) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(text),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Continuer')),
+        ],
+      ),
+    ) ??
+    false;
+
+Future<void> _newCode(BuildContext context, WidgetRef ref, UserProfile u) async {
+  if (!await _confirm(context, 'Nouveau code pour ${u.name} ?',
+      'L’ancien code ne marchera plus. Avec le nouveau, la personne choisira un nouveau mot de passe.')) {
+    return;
+  }
+  if (!context.mounted) return;
+  String? code;
+  await runAction(context, () async => code = await ref.read(repositoryProvider).resetActivationCode(u.id));
+  if (code != null && context.mounted) {
+    await showActivationCode(context, name: u.name, email: u.email, phone: u.phone, code: code!);
+  }
+}
+
+Future<void> _unlinkPhone(BuildContext context, WidgetRef ref, UserProfile u) async {
+  if (!await _confirm(context, 'Retirer le téléphone de ${u.name} ?',
+      'Il ne pourra plus servir à pointer. La personne pourra en lier un autre depuis son profil.')) {
+    return;
+  }
+  if (!context.mounted) return;
+  await runAction(context, () => ref.read(repositoryProvider).unlinkPhone(u.id), success: 'Téléphone retiré.');
+}
+
+/// Affiche le code une seule fois : le serveur n'en garde qu'une empreinte.
+Future<void> showActivationCode(BuildContext context,
+    {required String name, required String email, required String phone, required String code}) {
+  final message = 'Bonjour $name, voici votre code de première connexion à l’application La Shekinah GFS : $code\n'
+      'E-mail : $email\nOuvrez l’application, touchez « Première connexion » et choisissez votre mot de passe. '
+      'Le code est valable 7 jours.';
+  return showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => AlertDialog(
+      title: Text('Code de $name'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        SelectableText(code, style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w700, letterSpacing: 8)),
+        const SizedBox(height: 12),
+        const Text('Valable 7 jours. Notez-le ou envoyez-le maintenant : il ne sera plus affiché.', textAlign: TextAlign.center),
+        const SizedBox(height: 16),
+        Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
+          TextButton.icon(
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(ctx);
+              await Clipboard.setData(ClipboardData(text: message));
+              messenger.showSnackBar(const SnackBar(content: Text('Message copié.')));
+            },
+            icon: const Icon(Icons.copy),
+            label: const Text('Copier'),
+          ),
+          TextButton.icon(
+            onPressed: () => runAction(ctx, () async {
+              // Avec un numéro international, WhatsApp ouvre directement la bonne conversation.
+              final number = phone.trim().startsWith('+') ? phone.replaceAll(RegExp(r'\D'), '') : '';
+              final uri = Uri.https('wa.me', '/$number', {'text': message});
+              if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) throw 'WhatsApp ne s’ouvre pas.';
+            }),
+            icon: const Icon(Icons.chat_outlined),
+            label: const Text('WhatsApp'),
+          ),
+        ]),
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('J’ai transmis le code'))],
+    ),
+  );
 }
 
 class UserFormScreen extends ConsumerStatefulWidget {
@@ -197,14 +299,13 @@ class _UserFormScreenState extends ConsumerState<UserFormScreen> {
   final _name = TextEditingController();
   final _email = TextEditingController();
   final _phone = TextEditingController();
-  final _password = TextEditingController();
   Role role = Role.seller;
   String? shopId;
   bool busy = false;
 
   @override
   void dispose() {
-    for (final c in [_name, _email, _phone, _password]) {
+    for (final c in [_name, _email, _phone]) {
       c.dispose();
     }
     super.dispose();
@@ -232,11 +333,6 @@ class _UserFormScreenState extends ConsumerState<UserFormScreen> {
             validator: (v) => (v ?? '').contains('@') ? null : 'E-mail invalide',
           ),
           TextFormField(controller: _phone, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Téléphone')),
-          TextFormField(
-            controller: _password,
-            decoration: const InputDecoration(labelText: 'Mot de passe provisoire'),
-            validator: (v) => (v ?? '').length < 8 ? '8 caractères minimum' : null,
-          ),
           const SectionTitle('Rôle'),
           ChoiceRow<Role>(
             options: isAdmin ? Role.values.reversed.toList() : const [Role.seller, Role.storekeeper, Role.manager],
@@ -252,28 +348,31 @@ class _UserFormScreenState extends ConsumerState<UserFormScreen> {
               onChanged: (v) => setState(() => shopId = v),
               validator: (v) => v == null ? 'Choisissez une boutique' : null,
             ),
-          const InfoNote(text: 'Transmettez l’e-mail et le mot de passe provisoire à la personne.'),
+          const InfoNote(text: 'Un code à 6 chiffres s’affichera ensuite. Donnez-le à la personne : elle choisira elle-même son mot de passe.'),
           FilledButton(
             onPressed: busy
                 ? null
                 : () async {
                     if (!_form.currentState!.validate()) return;
                     setState(() => busy = true);
+                    String? code;
                     final ok = await runAction(
                       context,
-                      () => ref.read(repositoryProvider).createStaffUser(
+                      () async => code = await ref.read(repositoryProvider).createStaffUser(
                             name: _name.text.trim(),
                             email: _email.text.trim(),
-                            password: _password.text,
                             phone: _phone.text.trim(),
                             role: role,
                             shopId: needsShop ? shopId : null,
                           ),
                       success: 'Compte créé.',
                     );
-                    if (!mounted) return;
+                    if (!context.mounted) return;
                     setState(() => busy = false);
-                    if (ok) context.pop();
+                    if (!ok) return;
+                    await showActivationCode(context,
+                        name: _name.text.trim(), email: _email.text.trim(), phone: _phone.text.trim(), code: code!);
+                    if (context.mounted) context.pop();
                   },
             child: const Text('Créer le compte'),
           ),

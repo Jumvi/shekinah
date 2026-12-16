@@ -161,7 +161,7 @@ class _PosTile extends StatelessWidget {
             color: out ? AppColors.dangerSoft : AppColors.accentSoft,
             borderRadius: BorderRadius.circular(8),
           ),
-          child: Icon(out ? Icons.remove_shopping_cart_outlined : Icons.add, color: out ? AppColors.danger : AppColors.accent),
+          child: Icon(out ? Icons.remove_shopping_cart_outlined : Icons.add, color: out ? AppColors.danger : AppColors.accentDark),
         ),
         const SizedBox(width: 12),
         Expanded(
@@ -386,7 +386,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
             },
           ),
         FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: AppColors.success),
+          style: FilledButton.styleFrom(backgroundColor: AppColors.success, foregroundColor: Colors.white),
           onPressed: cart.isEmpty || !debtReady
               ? null
               : () {

@@ -12,7 +12,9 @@
  */
 import {initializeApp} from 'firebase-admin/app';
 import {getAuth} from 'firebase-admin/auth';
-import {FieldValue, getFirestore} from 'firebase-admin/firestore';
+import {FieldValue, Timestamp, getFirestore} from 'firebase-admin/firestore';
+
+import {DEFAULT_SCHEDULE, hashCode, lateMinutes, shopDay, shopTimeMs} from '../attendance';
 
 initializeApp({projectId: process.env.GCLOUD_PROJECT});
 const db = getFirestore();
@@ -45,6 +47,27 @@ async function ensureUser(email: string, password: string, name: string, role: s
   }
   await db.collection('users').doc(uid).set({name, email, phone: '', role, shopId, active: true, permissions, ...extra, createdAt: FieldValue.serverTimestamp()});
   return uid;
+}
+
+/** Deux semaines de présences ; code personnel de démonstration : 4821. */
+async function seedAttendance(people: {uid: string; name: string}[], shopId: string) {
+  const batch = db.batch();
+  const now = Date.now();
+  batch.set(db.collection('settings').doc('attendance'), {startDay: shopDay(now - 14 * 86400_000), default: DEFAULT_SCHEDULE, closedDays: []});
+  for (const [i, p] of people.entries()) {
+    batch.set(db.collection('userSecrets').doc(p.uid), {punch: hashCode('4821')}, {merge: true});
+    for (let d = 14; d >= 1; d--) {
+      const day = shopDay(now - d * 86400_000);
+      if (new Date(`${day}T00:00:00Z`).getUTCDay() === 0 || (d + i) % 9 === 0) continue;
+      const checkIn = shopTimeMs(day, (d + i) % 4 === 0 ? '08:32' : '07:55');
+      batch.set(db.collection('attendance').doc(`${p.uid}_${day}`), {
+        uid: p.uid, userName: p.name, shopId, day, status: 'present',
+        checkIn: Timestamp.fromMillis(checkIn), checkOut: Timestamp.fromMillis(shopTimeMs(day, '17:05')),
+        lateMinutes: lateMinutes(checkIn, DEFAULT_SCHEDULE), updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+  }
+  await batch.commit();
 }
 
 async function main() {
@@ -81,9 +104,10 @@ async function main() {
   }
 
   if (process.env.SEED_DEMO_STAFF !== 'false') {
-    await ensureUser('gerant@demo.local', DEMO_PASSWORD, 'Patrick Ilunga', 'manager', 'kolwezi-centre', ['dashboard', 'createProduct']);
-    await ensureUser('vendeur@demo.local', DEMO_PASSWORD, 'Joël Kabeya', 'seller', 'kolwezi-centre');
-    await ensureUser('magasin@demo.local', DEMO_PASSWORD, 'Sarah Kalenga', 'storekeeper', 'kolwezi-centre');
+    await ensureUser('gerant@demo.local', DEMO_PASSWORD, 'Patrick Ilunga', 'manager', 'kolwezi-centre', ['dashboard', 'createProduct', 'attendance']);
+    const seller = await ensureUser('vendeur@demo.local', DEMO_PASSWORD, 'Joël Kabeya', 'seller', 'kolwezi-centre', [], {hasPunchCode: true});
+    const storekeeper = await ensureUser('magasin@demo.local', DEMO_PASSWORD, 'Sarah Kalenga', 'storekeeper', 'kolwezi-centre', [], {hasPunchCode: true});
+    await seedAttendance([{uid: seller, name: 'Joël Kabeya'}, {uid: storekeeper, name: 'Sarah Kalenga'}], 'kolwezi-centre');
   }
   console.log(`Données de départ créées. Propriétaire : ${ownerEmail} · Admin : ${adminEmail}`);
 }

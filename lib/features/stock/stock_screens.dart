@@ -47,6 +47,13 @@ class StockHomeScreen extends ConsumerWidget {
           trailing: const Icon(Icons.chevron_right),
           onTap: () => context.push('/stock/dashboard'),
         ),
+      if (me.can(ManagerPermission.attendance))
+        ListTile(
+          title: const Text('Présences de l’équipe'),
+          subtitle: const Text('Pointages, retards et corrections'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => context.push('/stock/team'),
+        ),
       if (me.can(ManagerPermission.createProduct))
         ListTile(
           title: const Text('Proposer un produit'),
@@ -71,7 +78,7 @@ class StockHomeScreen extends ConsumerWidget {
           tile('Entrée de stock', 'Commande reçue', Icons.move_to_inbox_outlined, AppColors.success, '/stock/entry'),
           tile('Transfert', 'Vers une autre boutique', Icons.swap_horiz, AppColors.info, '/stock/transfer'),
           tile('Pièce abîmée', 'Retirer du stock', Icons.report_gmailerrorred, AppColors.danger, '/stock/damaged'),
-          tile('Dépense', 'De la boutique', Icons.receipt_long_outlined, AppColors.accent, '/stock/expense'),
+          tile('Dépense', 'De la boutique', Icons.receipt_long_outlined, AppColors.accentDark, '/stock/expense'),
         ]),
         for (final o in orders)
           InfoNote(
@@ -406,7 +413,7 @@ class _DamagedScreenState extends ConsumerState<DamagedScreen> {
         ),
         TextField(controller: _note, decoration: const InputDecoration(labelText: 'Précision (facultatif)')),
         FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+          style: FilledButton.styleFrom(backgroundColor: AppColors.danger, foregroundColor: Colors.white),
           onPressed: product == null
               ? null
               : () {

@@ -22,34 +22,66 @@
       ]
     }
   ],
-  "hosting": {
-    "public": "build/web",
-    "predeploy": [
-      "if grep -q 'http://localhost:[0-9]*/wake' build/web/main.dart.js; then echo 'Publication bloquée : le site a été compilé avec un serveur localhost. Voir README, section 7.' >&2; exit 1; fi"
-    ],
-    "ignore": [
-      "firebase.json",
-      "**/.*",
-      "**/node_modules/**"
-    ],
-    "rewrites": [
-      {
-        "source": "**",
-        "destination": "/index.html"
-      }
-    ],
-    "headers": [
-      {
-        "source": "**/*.@(js|wasm|json|png|ttf|otf)",
-        "headers": [
-          {
-            "key": "Cache-Control",
-            "value": "no-cache"
-          }
-        ]
-      }
-    ]
-  },
+  "hosting": [
+    {
+      "site": "shekinah-boutiques",
+      "public": "build/web",
+      "predeploy": [
+        "if grep -q 'http://localhost:[0-9]*/wake' build/web/main.dart.js; then echo 'Publication bloquée : le site a été compilé avec un serveur localhost. Voir README, section 7.' >&2; exit 1; fi"
+      ],
+      "ignore": [
+        "firebase.json",
+        "**/.*",
+        "**/node_modules/**"
+      ],
+      "rewrites": [
+        {
+          "source": "**",
+          "destination": "/index.html"
+        }
+      ],
+      "headers": [
+        {
+          "source": "**/*.@(js|wasm|json|png|ttf|otf)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "site": "gestion-boutiques-cd",
+      "public": "build/web",
+      "predeploy": [
+        "if grep -q 'http://localhost:[0-9]*/wake' build/web/main.dart.js; then echo 'Publication bloquée : le site a été compilé avec un serveur localhost. Voir README, section 7.' >&2; exit 1; fi"
+      ],
+      "ignore": [
+        "firebase.json",
+        "**/.*",
+        "**/node_modules/**"
+      ],
+      "rewrites": [
+        {
+          "source": "**",
+          "destination": "/index.html"
+        }
+      ],
+      "headers": [
+        {
+          "source": "**/*.@(js|wasm|json|png|ttf|otf)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache"
+            }
+          ]
+        }
+      ]
+    }
+  ],
   "emulators": {
     "auth": {
       "port": 9098

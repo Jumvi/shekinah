@@ -27,6 +27,8 @@ lib/
     seller/                  caisse et écrans du vendeur
     stock/                   écrans du gérant et du magasinier
     common/                  dépenses (partagées)
+    profile/                 profil, photo, code de pointage, téléphone lié
+    attendance/              présences : ma présence, tablette, équipe, horaires
 functions/                   Cloud Functions TypeScript (stock, coût moyen, bénéfice, demandes, comptes)
 firestore.rules              sécurité par rôle
 firestore.indexes.json       index composites nécessaires
@@ -89,12 +91,12 @@ Puis lancez l'application avec la configuration VS Code « Application (émulate
 flutter run -d chrome --dart-define=USE_EMULATORS=true
 ```
 
-Comptes créés par `npm run seed` (mot de passe `demo-1234`) :
+Comptes créés par `npm run seed` (mot de passe `demo-1234`, code de pointage `4821`) :
 
 | E-mail | Rôle |
 | --- | --- |
 | proprietaire@demo.local | Propriétaire |
-| gerant@demo.local | Gérant de Kolwezi Centre (tableau de bord et ajout de produits autorisés) |
+| gerant@demo.local | Gérant de Kolwezi Centre (tableau de bord, ajout de produits et présences autorisés) |
 | vendeur@demo.local | Vendeur de Kolwezi Centre |
 | magasin@demo.local | Magasinière de Kolwezi Centre |
 
@@ -106,6 +108,10 @@ firebase deploy --only firestore       # règles et index
 fvm flutter build web --release && firebase deploy --only hosting
 fvm flutter build apk --release        # application Android des boutiques
 ```
+
+Le site est publié à deux adresses, par la même commande : https://shekinah-boutiques.web.app (à donner aux
+boutiques) et https://gestion-boutiques-cd.web.app (l'ancienne). Dans `firebase.json`, les deux blocs `hosting`
+doivent rester identiques, sauf `site`.
 
 Ne pas lancer `firebase deploy` seul : il inclut Storage, qui n'est pas utilisé (les photos des produits sont
 dans Firestore, `productPhotos`). Garder le `&&` : sans lui, une compilation qui échoue laisse publier
@@ -136,7 +142,7 @@ la dernière version publiée est toujours chargée : rien à changer à chaque 
 
 ### Mode test (données fictives)
 
-Pour montrer l'application à un client : lui envoyer `https://gestion-boutiques-cd.web.app/?demo=1`. Le mode s'ouvre
+Pour montrer l'application à un client : lui envoyer `https://shekinah-boutiques.web.app/?demo=1`. Le mode s'ouvre
 aussi depuis l'écran de connexion (« Essayer avec des données test ») et depuis « Plus » chez le propriétaire. Un
 bandeau bleu reste affiché et permet de changer de rôle ou de quitter.
 
@@ -176,6 +182,34 @@ production. **Retour aux Cloud Functions :** suivre la section 5 en laissant Ren
 documents en attente (les déclencheurs ne voient que les nouvelles écritures). Remplacer les APK compilés avec
 `SERVER_URL`, suspendre le service, vérifier qu'une entrée de stock s'applique, puis supprimer la clé.
 
+## Première connexion et présences
+
+**Première connexion.** Le propriétaire crée le compte sans mot de passe. Un code à 6 chiffres s'affiche une seule fois
+(7 jours, 5 essais) ; il le transmet de vive voix, par copie ou par WhatsApp. La personne touche « Première connexion »,
+choisit son mot de passe et complète son profil. Nouveau code : Utilisateurs › ⋯. Aucun e-mail ni SMS n'est envoyé.
+
+**Mise en service**, dans Présences › Horaires et emplacements :
+
+1. Enregistrer l'horaire général : les absences comptent à partir de ce jour.
+2. Régler l'emplacement et le rayon de chaque boutique, sur place.
+3. Sur la tablette, connecté en propriétaire : « Enregistrer cet appareil comme tablette ». Se déconnecter, puis y laisser
+   un compte de la boutique. La tablette doit être à l'heure automatique, sinon ses QR sont refusés.
+4. Ouvrir « Présences de son équipe » au gérant, dans Autorisations.
+
+**Pointer**, au choix :
+
+| | Étapes | Vérifié par le serveur |
+| --- | --- | --- |
+| Téléphone (application Android) | scanner le QR de la tablette, puis empreinte | QR signé, changé toutes les 30 s ; clé du téléphone lié (un par personne) |
+| Tablette | son nom, son code à 4 chiffres, photo | clé de la tablette ; code, bloqué 15 min après 5 erreurs |
+
+L'application déclare (`attendancePunches`), `onPunchCreated` vérifie et tient `attendance`. Sont acceptés mais « à
+vérifier » : hors du rayon, position inconnue ou simulée, plus de 10 minutes d'écart avec l'heure du serveur (donc aussi
+un pointage hors ligne envoyé plus tard), photo manquante. Une correction demande un motif et garde les anciennes valeurs.
+Les présences ne changent ni les salaires ni le bénéfice.
+
+Les calculs existent en deux langages, à changer ensemble : `functions/src/attendance.ts` et `lib/core/attendance.dart`.
+
 ## Vérifications
 
 ```bash
@@ -201,6 +235,12 @@ Les fonctions serveur sont compilées et testées. Le code Flutter n'a pas pu ê
 | `stockEntries`, `transfers`, `damages` | mouvements déclarés par le magasin | gérant, magasinier |
 | `supplierOrders`, `demandedProducts`, `customerOrders` | commandes et demandes clients | propriétaire, vendeurs |
 | `stockAlerts` | ruptures, recalculées chaque nuit | Functions uniquement |
+| `attendancePunches`, `punchPhotos` | pointages déclarés et leurs photos (supprimées après 60 jours) | personnel ; vérification par Functions |
+| `attendance` (`<compte>_<jour>`) | journée de chaque personne et corrections | Functions uniquement |
+| `settings/attendance` | horaires, jours fermés, mise en service | propriétaire |
+| `attendanceDevices` | tablettes de pointage | Functions ; retrait par le propriétaire |
+| `userPhotos` | photos de profil | chacun la sienne |
+| `userSecrets`, `deviceSecrets` | codes hachés, clés des téléphones et des tablettes | Functions ; illisibles par l'application |
 | `cashSessions` | fermetures de caisse et écarts | vendeur |
 
 ## Suite du travail

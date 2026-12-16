@@ -217,7 +217,7 @@ class _Thumb extends StatelessWidget {
         height: size,
         color: AppColors.accentSoft,
         child: url == null
-            ? const Icon(Icons.settings_outlined, color: AppColors.accent)
+            ? const Icon(Icons.settings_outlined, color: AppColors.accentDark)
             : ProductPhoto(url!),
       ),
     );

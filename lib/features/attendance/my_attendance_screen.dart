@@ -1,0 +1,261 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+
+import '../../app/theme.dart';
+import '../../core/attendance.dart';
+import '../../core/format.dart';
+import '../../core/period.dart';
+import '../../core/responsive.dart';
+import '../../core/widgets.dart';
+import '../../data/providers.dart';
+import '../../models/models.dart';
+import 'punch.dart';
+
+/// « Ma présence » : pointer, et voir son mois.
+class MyAttendanceScreen extends ConsumerStatefulWidget {
+  const MyAttendanceScreen({super.key});
+
+  @override
+  ConsumerState<MyAttendanceScreen> createState() => _MyAttendanceScreenState();
+}
+
+class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
+  Period month = Period.of(PeriodKind.month);
+  bool busy = false;
+
+  String get _home => GoRouterState.of(context).uri.path.startsWith('/seller') ? '/seller' : '/stock';
+
+  /// QR de la tablette, puis empreinte. La position est mesurée pendant ce temps.
+  Future<void> _punchWithPhone(UserProfile me, PunchType type) async {
+    final device = ref.read(punchDeviceProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String text) =>
+        messenger.showSnackBar(SnackBar(content: Text(text), backgroundColor: AppColors.danger));
+
+    setState(() => busy = true);
+    try {
+      final position = device.position();
+      String? qr;
+      if (ref.read(isDemoProvider)) {
+        final tablet = (await device.tablet())!;
+        qr = tabletQr(tablet.tabletId, tablet.secret, DateTime.now());
+      } else {
+        qr = await Navigator.of(context, rootNavigator: true)
+            .push<String>(MaterialPageRoute(builder: (_) => const _ScanScreen()));
+      }
+      if (qr == null) return;
+      if (!await device.fingerprint('Posez le doigt pour pointer votre ${type.label.toLowerCase()}')) {
+        return say('Empreinte non reconnue : rien n’a été enregistré.');
+      }
+      final key = await device.phoneKey(me.id);
+      if (key == null) return say('Ce téléphone n’est plus lié. Ouvrez « Mon profil ».');
+      final at = DateTime.now();
+      final result = await submitPunch(
+        ref,
+        Punch(
+          uid: me.id,
+          shopId: me.shopId ?? '',
+          type: type,
+          at: at,
+          position: await position,
+          qr: qr,
+          signature: signPunch(key, uid: me.id, type: type, at: at, proof: qr),
+        ),
+      );
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          content: PunchResultView(result: result, type: type, at: at, name: me.name),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer'))],
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final me = ref.watch(meProvider);
+    final demo = ref.watch(isDemoProvider);
+    final settings = ref.watch(attendanceSettingsProvider).valueOrNull ?? const AttendanceSettings();
+    final records = ref.watch(attendanceProvider(attendanceQuery(month, uid: me.id)));
+    final current = ref.watch(attendanceProvider(attendanceQuery(Period.of(PeriodKind.month), uid: me.id))).valueOrNull;
+    final phoneReady = ref.watch(phoneReadyProvider).valueOrNull ?? false;
+    final tablet = ref.watch(thisTabletProvider).valueOrNull;
+    final todayKey = shopDay(DateTime.now());
+    final today = current?.where((a) => a.day == todayKey).firstOrNull;
+    final next = today?.checkIn == null ? PunchType.arrival : PunchType.departure;
+    final done = today?.checkOut != null;
+
+    return Scaffold(
+      appBar: appBar('Ma présence', subtitle: me.name, actions: [
+        if (me.can(ManagerPermission.attendance))
+          IconButton(
+              tooltip: 'Présences de l’équipe',
+              icon: const Icon(Icons.groups_outlined),
+              onPressed: () => context.push('/stock/team')),
+        if (me.isStaff || demo)
+          IconButton(
+              tooltip: 'Mon profil', icon: const Icon(Icons.person_outline), onPressed: () => context.push('$_home/profile')),
+      ]),
+      body: PageBody(maxWidth: 720, children: [
+        if (tablet != null && tablet.shopId == me.shopId)
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.navy, foregroundColor: Colors.white),
+            onPressed: () => context.push('$_home/tablet'),
+            icon: const Icon(Icons.tablet_android),
+            label: const Text('Ouvrir le pointage sur cette tablette'),
+          ),
+        if (!me.isStaff && !demo)
+          const InfoNote(text: 'Un super admin ne pointe pas : cet écran montre ce que voit un employé.')
+        else
+          AppCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text('Aujourd’hui, ${day(DateTime.now())}', style: const TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 8),
+              ValueRow('Arrivée', shopTime(today?.checkIn)),
+              ValueRow('Départ', shopTime(today?.checkOut)),
+              if (today != null && attendanceTags(today).isNotEmpty)
+                Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Wrap(spacing: 6, runSpacing: 6, children: attendanceTags(today))),
+              const SizedBox(height: 12),
+              if (done)
+                const InfoNote(text: 'Votre journée est complète.', tone: Tone.success)
+              else if (phoneReady) ...[
+                FilledButton.icon(
+                  onPressed: busy ? null : () => _punchWithPhone(me, next),
+                  icon: const Icon(Icons.fingerprint),
+                  label: Text(busy ? 'Pointage en cours…' : 'Pointer mon ${next.label.toLowerCase()}'),
+                ),
+                // Arrivée oubliée, ou pointée sur la tablette et pas encore envoyée.
+                if (next == PunchType.arrival)
+                  TextButton(
+                    onPressed: busy ? null : () => _punchWithPhone(me, PunchType.departure),
+                    child: const Text('Pointer mon départ'),
+                  ),
+              ] else
+                InfoNote(
+                  text: me.hasPunchCode
+                      ? 'Pointez sur la tablette de la boutique avec votre code, ou liez votre téléphone dans « Mon profil ».'
+                      : 'Pour pointer, liez votre téléphone ou choisissez un code personnel dans « Mon profil ».',
+                  tone: me.hasPunchCode ? Tone.info : Tone.warning,
+                  onTap: () => context.push('$_home/profile'),
+                ),
+            ]),
+          ),
+        SectionTitle('Mon mois', trailing: MonthPicker(month: month, onChanged: (m) => setState(() => month = m))),
+        AsyncView(
+          value: records,
+          builder: (list) {
+            final s = summarizeAttendance(user: me, records: list, settings: settings, from: month.start, to: month.end);
+            final days = [...list]..sort((a, b) => b.day.compareTo(a.day));
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              AppCard(
+                child: Column(children: [
+                  ValueRow('Jours présents', '${s.present}'),
+                  ValueRow('Retards', s.late == 0 ? '0' : '${s.late} · ${s.lateMinutes} min'),
+                  ValueRow('Absences', '${s.absent}'),
+                  if (s.justified > 0) ValueRow('Absences justifiées', '${s.justified}'),
+                  ValueRow('Heures', duration(s.worked)),
+                  if (s.incomplete > 0)
+                    ValueRow('Pointages incomplets', '${s.incomplete}', valueColor: AppColors.danger),
+                ]),
+              ),
+              const SizedBox(height: 12),
+              if (days.isEmpty) const EmptyState('Aucun pointage ce mois.'),
+              for (final a in days) Padding(padding: const EdgeInsets.only(bottom: 8), child: DayCard(a)),
+            ]);
+          },
+        ),
+      ]),
+    );
+  }
+}
+
+/// Une journée : date, heures, étiquettes.
+class DayCard extends StatelessWidget {
+  const DayCard(this.a, {super.key, this.title, this.onTap});
+
+  final Attendance a;
+  final String? title;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tags = attendanceTags(a);
+    return AppCard(
+      onTap: onTap,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text(title ?? day(DateTime.parse(a.day)), style: const TextStyle(fontWeight: FontWeight.w600))),
+          if (a.status == AttendanceStatus.present) Text('${shopTime(a.checkIn)} – ${shopTime(a.checkOut)}'),
+        ]),
+        if (tags.isNotEmpty)
+          Padding(padding: const EdgeInsets.only(top: 6), child: Wrap(spacing: 6, runSpacing: 6, children: tags)),
+      ]),
+    );
+  }
+}
+
+class MonthPicker extends StatelessWidget {
+  const MonthPicker({super.key, required this.month, required this.onChanged});
+
+  final Period month;
+  final ValueChanged<Period> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final start = month.start;
+    void go(int delta) => onChanged(Period.of(PeriodKind.month, now: DateTime(start.year, start.month + delta)));
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      IconButton(tooltip: 'Mois précédent', icon: const Icon(Icons.chevron_left), onPressed: () => go(-1)),
+      Text(month.label, style: const TextStyle(fontWeight: FontWeight.w600)),
+      IconButton(
+        tooltip: 'Mois suivant',
+        icon: const Icon(Icons.chevron_right),
+        onPressed: month.end.isAfter(DateTime.now()) ? null : () => go(1),
+      ),
+    ]);
+  }
+}
+
+class _ScanScreen extends StatefulWidget {
+  const _ScanScreen();
+
+  @override
+  State<_ScanScreen> createState() => _ScanScreenState();
+}
+
+class _ScanScreenState extends State<_ScanScreen> {
+  bool _found = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: appBar('Scanner le QR de la tablette'),
+      body: MobileScanner(
+        onDetect: (capture) {
+          final qr = capture.barcodes.map((b) => b.rawValue ?? '').where((v) => v.startsWith('GB1.')).firstOrNull;
+          if (qr == null || _found) return;
+          _found = true;
+          Navigator.pop(context, qr);
+        },
+        errorBuilder: (_, __) => const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: InfoNote(
+              text: 'Caméra indisponible. Autorisez-la dans les réglages du téléphone, ou pointez sur la tablette.',
+              tone: Tone.danger,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

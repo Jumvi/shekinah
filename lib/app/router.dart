@@ -4,12 +4,18 @@ import 'package:go_router/go_router.dart';
 
 import '../data/providers.dart';
 import '../features/admin/admin_screens.dart';
+import '../features/attendance/attendance_settings_screen.dart';
+import '../features/attendance/my_attendance_screen.dart';
+import '../features/attendance/tablet_screen.dart';
+import '../features/attendance/team_screen.dart';
+import '../features/auth/activate_screen.dart';
 import '../features/auth/login_screen.dart';
 import '../features/common/expense_screens.dart';
 import '../features/owner/admin_screens.dart';
 import '../features/owner/dashboard_screen.dart';
 import '../features/owner/requests_screen.dart';
 import '../features/owner/stock_screens.dart';
+import '../features/profile/profile_screen.dart';
 import '../features/seller/pos_screens.dart';
 import '../features/seller/seller_screens.dart';
 import '../features/shell/adaptive_shell.dart';
@@ -35,8 +41,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       final loc = state.matchedLocation;
       if (profile.isLoading && !profile.hasValue) return loc == '/splash' ? null : '/splash';
       final me = profile.valueOrNull;
-      if (me == null || !me.active) return loc == '/login' ? null : '/login';
+      if (me == null || !me.active) return loc == '/login' || loc == '/activate' ? null : '/login';
       final home = homeFor(me.role);
+      // Après la première connexion, le profil se complète avant tout le reste.
+      if (me.isStaff && !me.profileDone) return loc == '$home/profile' ? null : '$home/profile';
       // Chaque rôle reste dans son espace : un vendeur ne peut pas ouvrir /owner.
       if (loc == '/login' || loc == '/splash' || !(loc == home || loc.startsWith('$home/'))) return home;
       return null;
@@ -44,6 +52,7 @@ final routerProvider = Provider<GoRouter>((ref) {
     routes: [
       GoRoute(path: '/splash', builder: (_, __) => const SplashScreen()),
       GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
+      GoRoute(path: '/activate', builder: (_, __) => const ActivateScreen()),
       ShellRoute(
         builder: (context, state, child) => AdaptiveShell(location: state.uri.path, child: child),
         routes: [
@@ -70,6 +79,8 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(path: 'users/new', builder: (_, __) => const UserFormScreen()),
             GoRoute(path: 'permissions', builder: (_, __) => const PermissionsScreen()),
             GoRoute(path: 'charges', builder: (_, __) => const FixedChargesScreen()),
+            GoRoute(path: 'attendance', builder: (_, __) => const TeamAttendanceScreen()),
+            GoRoute(path: 'attendance/settings', builder: (_, __) => const AttendanceSettingsScreen()),
             GoRoute(path: 'orders', builder: (_, __) => const SupplierOrdersListScreen()),
           ]),
           GoRoute(path: '/seller', builder: (_, __) => const PosScreen(), routes: [
@@ -77,6 +88,9 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(path: 'cash', builder: (_, __) => const CashRegisterScreen()),
             GoRoute(path: 'menu', builder: (_, __) => const SellerMenuScreen()),
             GoRoute(path: 'return', builder: (_, __) => const ReturnExchangeScreen()),
+            GoRoute(path: 'attendance', builder: (_, __) => const MyAttendanceScreen()),
+            GoRoute(path: 'tablet', builder: (_, __) => const TabletScreen()),
+            GoRoute(path: 'profile', builder: (_, __) => const ProfileScreen()),
             GoRoute(path: 'demanded', builder: (_, __) => const DemandedProductScreen()),
             GoRoute(path: 'customer-order', builder: (_, __) => const CustomerOrderScreen()),
             GoRoute(path: 'expense', builder: (_, __) => const AddExpenseScreen()),
@@ -85,6 +99,10 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(path: '/stock', builder: (_, __) => const StockHomeScreen(), routes: [
             GoRoute(path: 'entry', builder: (_, __) => const StockEntryScreen()),
             GoRoute(path: 'transfer', builder: (_, __) => const TransferScreen()),
+            GoRoute(path: 'attendance', builder: (_, __) => const MyAttendanceScreen()),
+            GoRoute(path: 'team', builder: (_, __) => const TeamAttendanceScreen()),
+            GoRoute(path: 'tablet', builder: (_, __) => const TabletScreen()),
+            GoRoute(path: 'profile', builder: (_, __) => const ProfileScreen()),
             GoRoute(path: 'damaged', builder: (_, __) => const DamagedScreen()),
             GoRoute(path: 'expense', builder: (_, __) => const AddExpenseScreen()),
             GoRoute(path: 'propose', builder: (_, __) => const ProposeProductScreen()),

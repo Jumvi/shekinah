@@ -93,7 +93,7 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: FilledButton(
-                        style: FilledButton.styleFrom(backgroundColor: AppColors.success),
+                        style: FilledButton.styleFrom(backgroundColor: AppColors.success, foregroundColor: Colors.white),
                         onPressed: busy.contains(r.id) ? null : () => _decide(r, true),
                         child: const Text('Valider'),
                       ),

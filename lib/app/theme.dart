@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
-/// Couleurs de la maquette : bleu nuit pour la structure, orange pour l'action.
+/// Charte La Shekinah GFS : bleu nuit pour la structure, doré pour l'action.
+/// Sur le doré, le texte est bleu nuit ; sur fond clair, le doré est [accentDark].
 class AppColors {
-  static const navy = Color(0xFF14213D);
-  static const navySoft = Color(0xFF24345A);
-  static const accent = Color(0xFFE07A1F);
-  static const accentSoft = Color(0xFFFDF0E4);
+  static const navy = Color(0xFF0A1E3C);
+  static const navySoft = Color(0xFF143250);
+  static const accent = Color(0xFFC19642);
+  static const accentDark = Color(0xFF8A6A1F);
+  static const accentSoft = Color(0xFFFBF5E6);
   static const background = Color(0xFFF4F5F7);
   static const line = Color(0xFFE3E6EB);
   static const ink = Color(0xFF1B2333);
@@ -25,6 +27,7 @@ ThemeData buildTheme() {
     seedColor: AppColors.navy,
     primary: AppColors.navy,
     secondary: AppColors.accent,
+    onSecondary: AppColors.navy,
     surface: Colors.white,
     error: AppColors.danger,
   );
@@ -49,7 +52,7 @@ ThemeData buildTheme() {
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         backgroundColor: AppColors.accent,
-        foregroundColor: Colors.white,
+        foregroundColor: AppColors.navy,
         minimumSize: const Size.fromHeight(48),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),

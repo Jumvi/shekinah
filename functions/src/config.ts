@@ -17,4 +17,4 @@ export const VIEW_ROLES = ['admin', 'owner', 'manager', 'storekeeper', 'seller']
 export type Role = (typeof ROLES)[number];
 
 /** Fonctions que le propriétaire peut ouvrir au gérant. */
-export const MANAGER_PERMISSIONS = ['dashboard', 'createProduct', 'setPrice', 'orders', 'shopExpenses'] as const;
+export const MANAGER_PERMISSIONS = ['dashboard', 'createProduct', 'setPrice', 'orders', 'shopExpenses', 'attendance'] as const;

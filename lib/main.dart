@@ -43,7 +43,7 @@ class GestionBoutiquesApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return MaterialApp.router(
-      title: 'Gestion des boutiques',
+      title: 'La Shekinah GFS',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       routerConfig: ref.watch(routerProvider),

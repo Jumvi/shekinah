@@ -1,3 +1,4 @@
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -173,6 +174,22 @@ class KpiCard extends StatelessWidget {
   }
 }
 
+/// Monogramme La Shekinah dans un rond blanc, lisible sur le bleu nuit.
+class BrandLogo extends StatelessWidget {
+  const BrandLogo({super.key, required this.size});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Image.asset(
+        'assets/brand/logo_rond.png',
+        width: size,
+        height: size,
+        filterQuality: FilterQuality.medium,
+        semanticLabel: 'La Shekinah GFS',
+      );
+}
+
 /// Barres horizontales simples (part de chaque élément dans le total).
 class BarList extends StatelessWidget {
   const BarList({super.key, required this.items, this.color = AppColors.accent});
@@ -291,6 +308,9 @@ class EmptyState extends StatelessWidget {
       );
 }
 
+/// Message lisible : les fonctions du serveur expliquent leurs refus en français.
+String errorText(Object e) => e is FirebaseFunctionsException ? (e.message ?? e.code) : '$e';
+
 /// Exécute une action, affiche un message de réussite ou l'erreur.
 Future<bool> runAction(BuildContext context, Future<void> Function() action, {String? success}) async {
   final messenger = ScaffoldMessenger.of(context);
@@ -301,7 +321,7 @@ Future<bool> runAction(BuildContext context, Future<void> Function() action, {St
     }
     return true;
   } catch (e) {
-    messenger.showSnackBar(SnackBar(content: Text('Échec : $e'), backgroundColor: AppColors.danger));
+    messenger.showSnackBar(SnackBar(content: Text('Échec : ${errorText(e)}'), backgroundColor: AppColors.danger));
     return false;
   }
 }

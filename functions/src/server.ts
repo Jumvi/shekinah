@@ -67,6 +67,7 @@ function watchAll() {
   const pending = (collection: string, field: string) => db.collection(collection).where(field, '==', false);
   watch('sales', pending('sales', 'stockApplied').where('status', 'in', ['completed', 'pending_debt']), written(functions.onSaleWritten));
   watch('stockEntries', pending('stockEntries', 'applied'), created(functions.onStockEntryCreated));
+  watch('attendancePunches', pending('attendancePunches', 'applied'), created(functions.onPunchCreated));
   watch('damages', pending('damages', 'applied'), created(functions.onDamageCreated));
   watch('transfers (sortie)', pending('transfers', 'outApplied'), written(functions.onTransferWritten));
   watch('transfers (entrée)', pending('transfers', 'inApplied').where('status', '==', 'received'), written(functions.onTransferWritten));
@@ -78,6 +79,7 @@ async function dailyAlerts() {
   const today = new Intl.DateTimeFormat('en-CA', {timeZone: TIME_ZONE}).format(new Date());
   if ((await ref.get()).get('day') === today) return;
   await (functions.dailyStockAlerts as {run: (event: any) => unknown}).run({});
+  await (functions.cleanPunchPhotos as {run: (event: any) => unknown}).run({});
   await ref.set({day: today, computedAt: FieldValue.serverTimestamp()});
 }
 
@@ -87,9 +89,13 @@ async function dailyAlerts() {
 
 const {
   decideRequest, createStaffUser, setUserActive, setManagerPermissions, setUserRole, profitReport, refreshStockAlerts,
+  resetActivationCode, activateAccount, updateMyProfile, setPunchCode, linkPhone, unlinkPhone, registerTablet, tabletTeam,
+  correctAttendance,
 } = functions;
 const callables = {
   decideRequest, createStaffUser, setUserActive, setManagerPermissions, setUserRole, profitReport, refreshStockAlerts,
+  resetActivationCode, activateAccount, updateMyProfile, setPunchCode, linkPhone, unlinkPhone, registerTablet, tabletTeam,
+  correctAttendance,
 };
 
 const app = express();
