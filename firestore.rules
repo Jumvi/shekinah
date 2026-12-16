@@ -222,6 +222,14 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Bénéfice prévu, figé à la commande. Séparé de supplierOrders, que le magasin peut lire :
+    // il contient le total des loyers et des salaires.
+    match /supplierOrderEstimates/{id} {
+      allow read: if isOwner();
+      allow create: if isOwner() && createdNow();
+      allow update, delete: if false;
+    }
+
     // ---------- Mouvements déclarés par le magasin (appliqués par les Functions) ----------
     match /stockEntries/{id} {
       allow read: if isOwner() || (active() && resource.data.shopId == myShop());

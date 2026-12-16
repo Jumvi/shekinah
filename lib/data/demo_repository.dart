@@ -8,6 +8,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import '../core/attendance.dart';
 import '../core/config.dart';
 import '../core/format.dart';
+import '../core/order_profit.dart';
 import '../models/models.dart';
 import 'punch_device.dart';
 import 'repository.dart';
@@ -47,6 +48,7 @@ class DemoRepository implements Repository {
   final _charges = <String, FixedCharge>{};
   final _demanded = <String, DemandedProduct>{};
   final _orders = <String, SupplierOrder>{};
+  final _estimates = <String, OrderEstimate>{};
   final _transfers = <String, Transfer>{};
   var _alerts = <StockAlert>[];
   final _attendance = <String, Attendance>{};
@@ -165,6 +167,9 @@ class DemoRepository implements Repository {
   Stream<List<SupplierOrder>> supplierOrders() => _watch(() => _recent(_orders.values, (o) => o.createdAt));
 
   @override
+  Stream<Map<String, OrderEstimate>> supplierOrderEstimates() => _watch(() => Map.of(_estimates));
+
+  @override
   Stream<List<SupplierOrder>> pendingOrdersFor(String shopId) =>
       _watch(() => _orders.values.where((o) => o.destShopId == shopId && o.status == 'sent').toList());
 
@@ -218,12 +223,16 @@ class DemoRepository implements Repository {
 
   @override
   Future<String> createProduct(Product p, {Uint8List? photo}) async {
+    late final String id;
+    await _change(() => id = _addProduct(p, photo));
+    return id;
+  }
+
+  String _addProduct(Product p, Uint8List? photo) {
     final id = _id('produit');
-    await _change(() {
-      if (photo != null) _photos[id] = photo;
-      _products[id] = _copyProduct(p,
-          id: id, avgCost: 0, totalQty: 0, photoUrl: photo == null ? p.photoUrl : '$firestorePhotoPrefix$id');
-    });
+    if (photo != null) _photos[id] = photo;
+    _products[id] = _copyProduct(p,
+        id: id, avgCost: 0, totalQty: 0, photoUrl: photo == null ? p.photoUrl : '$firestorePhotoPrefix$id');
     return id;
   }
 
@@ -318,20 +327,32 @@ class DemoRepository implements Repository {
   Future<void> createSupplierOrder({
     required String supplier,
     required String destShopId,
-    required List<QtyLine> lines,
-    required List<String> demandedIds,
+    required List<OrderDraftLine> lines,
+    required double fees,
+    required double fixedCharges,
+    required double stockValue,
     required String uid,
-    List<Map<String, dynamic>> extraItems = const [],
   }) =>
-      _change(() {
-        _addOrder(supplier, destShopId, lines, DateTime.now());
-        demandedIds.forEach(_demanded.remove);
-      });
+      _change(() => _addOrder(supplier, destShopId, lines, DateTime.now(),
+          fees: fees, fixedCharges: fixedCharges, stockValue: stockValue));
 
-  void _addOrder(String supplier, String shopId, List<QtyLine> lines, DateTime date, {String status = 'sent'}) {
+  void _addOrder(String supplier, String shopId, List<OrderDraftLine> lines, DateTime date,
+      {required double fees, required double fixedCharges, required double stockValue, String status = 'sent'}) {
     final id = _id('commande');
+    final orderLines = <QtyLine>[];
+    for (final l in lines) {
+      final productId = l.isNew ? _addProduct(l.product, l.photo) : l.product.id;
+      orderLines.add(QtyLine(productId: productId, name: l.product.name, qty: l.qty, unitCost: l.unitCost));
+      l.demandedIds.forEach(_demanded.remove);
+    }
     _orders[id] = SupplierOrder(
-        id: id, supplier: supplier, destShopId: shopId, lines: lines, status: status, createdAt: date);
+        id: id, supplier: supplier, destShopId: shopId, lines: orderLines, status: status, createdAt: date);
+    _estimates[id] = OrderEstimate(
+        orderId: id,
+        lines: lines.map((l) => l.toEstimate()).toList(),
+        fees: fees,
+        fixedCharges: fixedCharges,
+        stockValue: stockValue);
   }
 
   @override
@@ -1097,8 +1118,14 @@ class DemoRepository implements Repository {
 
     QtyLine line(String id, int qty) =>
         QtyLine(productId: id, name: _products[id]!.name, qty: qty, unitCost: _products[id]!.avgCost);
-    _addOrder('Katanga Moto Pièces', 'kolwezi-centre', [line('pneu', 20), line('cable', 30)], daysAgo(2));
-    _addOrder('Lubumbashi Import', 'kananga', [line('filtre-huile', 40)], daysAgo(12), status: 'received');
+    OrderDraftLine draft(String id, int qty) =>
+        OrderDraftLine(product: _products[id]!, qty: qty, unitCost: _products[id]!.avgCost);
+    final charges = _charges.values.fold<double>(0, (s, c) => s + c.amount);
+    final value = stockValueOf(_products.values, qtyByProductOf(_stock.values));
+    _addOrder('Katanga Moto Pièces', 'kolwezi-centre', [draft('pneu', 20), draft('cable', 30)], daysAgo(2),
+        fees: 45, fixedCharges: charges, stockValue: value);
+    _addOrder('Lubumbashi Import', 'kananga', [draft('filtre-huile', 40)], daysAgo(12),
+        fees: 0, fixedCharges: charges, stockValue: value, status: 'received');
     _addTransfer('kolwezi-manika', 'kolwezi-centre', [line('cable', 5)], daysAgo(1));
 
     _computeAlerts(now);

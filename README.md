@@ -234,6 +234,7 @@ Les fonctions serveur sont compilées et testées. Le code Flutter n'a pas pu ê
 | `requests` | demandes à valider | vendeur, gérant ; décision par Functions |
 | `stockEntries`, `transfers`, `damages` | mouvements déclarés par le magasin | gérant, magasinier |
 | `supplierOrders`, `demandedProducts`, `customerOrders` | commandes et demandes clients | propriétaire, vendeurs |
+| `supplierOrderEstimates` (`<commande>`) | bénéfice prévu : prix, frais, charges et stock figés le jour de la commande | propriétaire (seul à le lire) |
 | `stockAlerts` | ruptures, recalculées chaque nuit | Functions uniquement |
 | `attendancePunches`, `punchPhotos` | pointages déclarés et leurs photos (supprimées après 60 jours) | personnel ; vérification par Functions |
 | `attendance` (`<compte>_<jour>`) | journée de chaque personne et corrections | Functions uniquement |

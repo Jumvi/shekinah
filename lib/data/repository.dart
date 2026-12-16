@@ -112,6 +112,13 @@ class Repository {
       .snapshots()
       .map((s) => _list(s, SupplierOrder.fromDoc));
 
+  /// Bénéfice prévu de chaque commande. Absent des commandes d'avant cette fonction.
+  Stream<Map<String, OrderEstimate>> supplierOrderEstimates() => _c('supplierOrderEstimates')
+      .orderBy('createdAt', descending: true)
+      .limit(50)
+      .snapshots()
+      .map((s) => {for (final e in _list(s, OrderEstimate.fromDoc)) e.orderId: e});
+
   Stream<List<SupplierOrder>> pendingOrdersFor(String shopId) => _c('supplierOrders')
       .where('destShopId', isEqualTo: shopId)
       .where('status', isEqualTo: 'sent')
@@ -202,14 +209,19 @@ class Repository {
 
   /// Produit et photo sont enregistrés ensemble, ou pas du tout.
   Future<String> createProduct(Product p, {Uint8List? photo}) async {
-    final ref = _c('products').doc();
     final batch = db.batch();
+    final id = _addProduct(batch, p, photo);
+    await batch.commit();
+    return id;
+  }
+
+  String _addProduct(WriteBatch batch, Product p, Uint8List? photo) {
+    final ref = _c('products').doc();
     batch.set(ref, {
       ...p.toNewDocument(),
       if (photo != null) 'photoUrl': '$firestorePhotoPrefix${ref.id}',
     });
     if (photo != null) batch.set(_c('productPhotos').doc(ref.id), {'data': Blob(photo)});
-    await batch.commit();
     return ref.id;
   }
 
@@ -319,28 +331,47 @@ class Repository {
     });
   }
 
+  /// En un seul lot : nouveaux produits du catalogue, commande, estimation du bénéfice
+  /// et demandes de clients servies.
   Future<void> createSupplierOrder({
     required String supplier,
     required String destShopId,
-    required List<QtyLine> lines,
-    required List<String> demandedIds,
+    required List<OrderDraftLine> lines,
+    required double fees,
+    required double fixedCharges,
+    required double stockValue,
     required String uid,
-    List<Map<String, dynamic>> extraItems = const [],
   }) async {
     final batch = db.batch();
-    batch.set(_c('supplierOrders').doc(), {
+    final order = _c('supplierOrders').doc();
+    final orderLines = <QtyLine>[];
+    for (final l in lines) {
+      var productId = l.product.id;
+      if (l.isNew) productId = _addProduct(batch, l.product, l.photo);
+      orderLines.add(QtyLine(productId: productId, name: l.product.name, qty: l.qty, unitCost: l.unitCost));
+      for (final id in l.demandedIds) {
+        batch.update(_c('demandedProducts').doc(id), {'status': 'ordered'});
+      }
+    }
+    batch.set(order, {
       'supplier': supplier,
       'destShopId': destShopId,
-      'lines': lines.map((l) => l.toMap()).toList(),
-      // Pièces demandées par des clients mais absentes du catalogue.
-      'extraItems': extraItems,
+      'lines': orderLines.map((l) => l.toMap()).toList(),
       'status': 'sent',
       'createdBy': uid,
       'createdAt': FieldValue.serverTimestamp(),
     });
-    for (final id in demandedIds) {
-      batch.update(_c('demandedProducts').doc(id), {'status': 'ordered'});
-    }
+    // À part : le magasinier lit les commandes, mais pas le poids des salaires.
+    batch.set(
+      _c('supplierOrderEstimates').doc(order.id),
+      OrderEstimate(
+        orderId: order.id,
+        lines: lines.map((l) => l.toEstimate()).toList(),
+        fees: fees,
+        fixedCharges: fixedCharges,
+        stockValue: stockValue,
+      ).toNewDocument(),
+    );
     await batch.commit();
   }
 

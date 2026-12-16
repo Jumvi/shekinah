@@ -170,11 +170,14 @@ class StockHomeScreen extends ConsumerWidget {
 // ---------------------------------------------------------------------------
 
 class _LinesEditor extends StatelessWidget {
-  const _LinesEditor({required this.lines, required this.onChanged, this.withCost = false});
+  const _LinesEditor({required this.lines, required this.onChanged, this.withCost = false, this.source});
 
   final List<QtyLine> lines;
   final ValueChanged<List<QtyLine>> onChanged;
   final bool withCost;
+
+  /// Commande d'où viennent les lignes : en changer remet les prix affichés à jour.
+  final String? source;
 
   @override
   Widget build(BuildContext context) {
@@ -210,7 +213,8 @@ class _LinesEditor extends StatelessWidget {
                 SizedBox(
                   width: 150,
                   child: TextFormField(
-                    initialValue: lines[i].unitCost?.toString() ?? '',
+                    key: ValueKey('$source/${lines[i].productId}'),
+                    initialValue: amountInput(lines[i].unitCost),
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     decoration: const InputDecoration(labelText: 'Coût d’achat', suffixText: 'USD', isDense: true),
                     onChanged: (v) {
@@ -279,8 +283,10 @@ class _StockEntryScreenState extends ConsumerState<StockEntryScreen> {
           ),
         ],
         const SectionTitle('Pièces reçues'),
-        _LinesEditor(lines: lines, withCost: true, onChanged: (l) => setState(() => lines = l)),
-        const InfoNote(text: 'Les quantités et les coûts d’achat mettent à jour le stock et le coût de revient.'),
+        _LinesEditor(lines: lines, withCost: true, source: order?.id, onChanged: (l) => setState(() => lines = l)),
+        const InfoNote(
+            text: 'Les quantités et les coûts d’achat mettent à jour le stock et le coût de revient. '
+                'Corrigez-les si la facture est différente de la commande.'),
         if (lines.isNotEmpty && missingCost)
           const InfoNote(text: 'Indiquez le coût d’achat de chaque pièce.', tone: Tone.warning),
         FilledButton(

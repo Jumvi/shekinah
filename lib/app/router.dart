@@ -14,6 +14,7 @@ import '../features/common/expense_screens.dart';
 import '../features/owner/admin_screens.dart';
 import '../features/owner/dashboard_screen.dart';
 import '../features/owner/requests_screen.dart';
+import '../features/owner/order_screens.dart';
 import '../features/owner/stock_screens.dart';
 import '../features/profile/profile_screen.dart';
 import '../features/seller/pos_screens.dart';
@@ -82,6 +83,10 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(path: 'attendance', builder: (_, __) => const TeamAttendanceScreen()),
             GoRoute(path: 'attendance/settings', builder: (_, __) => const AttendanceSettingsScreen()),
             GoRoute(path: 'orders', builder: (_, __) => const SupplierOrdersListScreen()),
+            GoRoute(
+              path: 'orders/:id',
+              builder: (_, s) => SupplierOrderDetailScreen(orderId: s.pathParameters['id']!),
+            ),
           ]),
           GoRoute(path: '/seller', builder: (_, __) => const PosScreen(), routes: [
             GoRoute(path: 'checkout', builder: (_, __) => const CheckoutScreen()),

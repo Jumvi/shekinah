@@ -89,6 +89,9 @@ final openDemandedProvider =
 final supplierOrdersProvider =
     StreamProvider<List<SupplierOrder>>((ref) => ref.watch(repositoryProvider).supplierOrders());
 
+final supplierOrderEstimatesProvider =
+    StreamProvider<Map<String, OrderEstimate>>((ref) => ref.watch(repositoryProvider).supplierOrderEstimates());
+
 final pendingOrdersForShopProvider = StreamProvider.family<List<SupplierOrder>, String>(
     (ref, shopId) => ref.watch(repositoryProvider).pendingOrdersFor(shopId));
 

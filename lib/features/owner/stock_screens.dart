@@ -7,8 +7,8 @@ import '../../app/theme.dart';
 import '../../core/config.dart';
 import '../../core/data_table_card.dart';
 import '../../core/format.dart';
+import '../../core/order_profit.dart';
 import '../../core/product_photo.dart';
-import '../../core/product_picker.dart';
 import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
@@ -39,11 +39,7 @@ class _OwnerStockScreenState extends ConsumerState<OwnerStockScreen> {
     final catalog = ref.watch(catalogProvider).valueOrNull;
     final alerts = ref.watch(stockAlertsProvider).valueOrNull?.length ?? 0;
 
-    final qtyByProduct = <String, int>{};
-    for (final s in stock) {
-      if (shopId != null && s.shopId != shopId) continue;
-      qtyByProduct[s.productId] = (qtyByProduct[s.productId] ?? 0) + s.qty;
-    }
+    final qtyByProduct = qtyByProductOf(stock.where((s) => shopId == null || s.shopId == shopId));
 
     return Scaffold(
       appBar: appBar('Stock', subtitle: 'Situation réelle · ${shops.length} boutiques', actions: [
@@ -72,10 +68,7 @@ class _OwnerStockScreenState extends ConsumerState<OwnerStockScreen> {
             if (q.isNotEmpty && !'${p.name} ${p.reference} ${p.engine}'.toLowerCase().contains(q)) return false;
             return true;
           }).toList();
-          final value = filtered.fold<double>(0, (s, p) {
-            final q = qtyByProduct[p.id] ?? 0;
-            return q > 0 ? s + q * p.avgCost : s;
-          });
+          final value = stockValueOf(filtered, qtyByProduct);
 
           return PageBody(children: [
             TextField(
@@ -364,7 +357,13 @@ Future<void> showSetPriceDialog(BuildContext context, WidgetRef ref, Product p) 
 // ---------------------------------------------------------------------------
 
 class ProductFormScreen extends ConsumerStatefulWidget {
-  const ProductFormScreen({super.key});
+  const ProductFormScreen({super.key}) : draft = null;
+
+  /// Pour une commande : demande aussi la quantité et le prix d'achat, puis rend la ligne
+  /// complétée sans rien enregistrer.
+  const ProductFormScreen.forOrder({super.key, required OrderDraftLine this.draft});
+
+  final OrderDraftLine? draft;
 
   @override
   ConsumerState<ProductFormScreen> createState() => _ProductFormScreenState();
@@ -375,6 +374,8 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   final _name = TextEditingController();
   final _ref = TextEditingController();
   final _price = TextEditingController();
+  final _cost = TextEditingController();
+  final _qty = TextEditingController();
   String? engine;
   String? brand;
   String? category;
@@ -382,7 +383,25 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   bool busy = false;
 
   @override
+  void initState() {
+    super.initState();
+    final d = widget.draft;
+    if (d == null) return;
+    String? known(String s) => s.isEmpty ? null : s;
+    _name.text = d.product.name;
+    _ref.text = d.product.reference;
+    if (d.product.price > 0) _price.text = amountInput(d.product.price);
+    _cost.text = amountInput(d.unitCost);
+    _qty.text = '${d.qty}';
+    engine = known(d.product.engine);
+    brand = known(d.product.brand);
+    category = known(d.product.category);
+  }
+
+  @override
   void dispose() {
+    _cost.dispose();
+    _qty.dispose();
     _name.dispose();
     _ref.dispose();
     _price.dispose();
@@ -423,6 +442,20 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
     );
     final bytes = await photo?.readAsBytes();
     if (!mounted) return;
+    final draft = widget.draft;
+    if (draft != null) {
+      Navigator.pop(
+        context,
+        OrderDraftLine(
+          product: p,
+          qty: int.parse(_qty.text.trim()),
+          unitCost: parseAmount(_cost.text),
+          photo: bytes ?? draft.photo,
+          demandedIds: draft.demandedIds,
+        ),
+      );
+      return;
+    }
     final ok = await runAction(
       context,
       () => ref.read(repositoryProvider).createProduct(p, photo: bytes),
@@ -436,6 +469,15 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   @override
   Widget build(BuildContext context) {
     final catalog = ref.watch(catalogProvider).valueOrNull ?? const Catalog(engines: [], brands: [], categories: []);
+    final forOrder = widget.draft != null;
+    final name = _name.text.trim().toLowerCase();
+    final duplicate = (ref.watch(productsProvider).valueOrNull ?? const <Product>[])
+        .where((p) => p.name.trim().toLowerCase() == name)
+        .firstOrNull;
+    final price = parseAmount(_price.text) ?? 0;
+    final cost = parseAmount(_cost.text) ?? 0;
+    final qty = int.tryParse(_qty.text.trim()) ?? 0;
+
     Widget picker(String label, List<String> options, String? value, ValueChanged<String> onPick, String field) {
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         SectionTitle(label),
@@ -452,7 +494,9 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
     }
 
     return Scaffold(
-      appBar: appBar('Ajouter un produit', subtitle: 'Prix unique pour toutes les boutiques'),
+      appBar: forOrder
+          ? appBar('Nouveau produit à commander', subtitle: 'Il entre au catalogue à l’envoi de la commande')
+          : appBar('Ajouter un produit', subtitle: 'Prix unique pour toutes les boutiques'),
       body: Form(
         key: _form,
         child: PageBody(maxWidth: 640, children: [
@@ -463,17 +507,53 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
             controller: _name,
             decoration: const InputDecoration(labelText: 'Nom du produit'),
             validator: (v) => (v ?? '').trim().isEmpty ? 'Nom obligatoire' : null,
+            onChanged: (_) => setState(() {}),
           ),
+          if (duplicate != null)
+            InfoNote(
+              text: '« ${duplicate.name} » existe déjà au catalogue (${duplicate.subtitle}, ${usd(duplicate.price)}). '
+                  'Si c’est la même pièce, revenez en arrière et choisissez-la dans le catalogue.',
+              tone: Tone.warning,
+            ),
           TextFormField(controller: _ref, decoration: const InputDecoration(labelText: 'Référence')),
+          if (forOrder) ...[
+            TextFormField(
+              controller: _qty,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Quantité à commander'),
+              validator: (v) => (int.tryParse((v ?? '').trim()) ?? 0) <= 0 ? 'Quantité obligatoire' : null,
+              onChanged: (_) => setState(() {}),
+            ),
+            TextFormField(
+              controller: _cost,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Prix d’achat (par pièce)', suffixText: 'USD'),
+              validator: (v) => (parseAmount(v ?? '') ?? 0) <= 0 ? 'Prix d’achat obligatoire' : null,
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
           TextFormField(
             controller: _price,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(labelText: 'Prix de vente (toutes boutiques)', suffixText: 'USD'),
             validator: (v) => (parseAmount(v ?? '') ?? 0) <= 0 ? 'Prix obligatoire' : null,
+            onChanged: (_) => setState(() {}),
           ),
+          if (forOrder && price > 0 && cost > 0 && qty > 0)
+            AppCard(
+              child: Column(children: [
+                ValueRow('Bénéfice prévu par pièce', usd(price - cost), valueColor: price < cost ? AppColors.danger : null),
+                ValueRow('Bénéfice prévu pour $qty', usd((price - cost) * qty),
+                    bold: true, valueColor: price < cost ? AppColors.danger : AppColors.success),
+              ]),
+            ),
           OutlinedButton.icon(
             icon: const Icon(Icons.photo_camera_outlined),
-            label: Text(photo == null ? 'Ajouter une photo' : 'Photo : ${photo!.name}'),
+            label: Text(photo != null
+                ? 'Photo : ${photo!.name}'
+                : widget.draft?.photo != null
+                    ? 'Changer la photo'
+                    : 'Ajouter une photo'),
             onPressed: () async {
               final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 800, maxHeight: 800, imageQuality: 75);
               if (picked == null) return;
@@ -489,10 +569,11 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
           ),
           if (engine == null || brand == null || category == null)
             const InfoNote(text: 'Choisissez l’engin, la marque et la catégorie.', tone: Tone.warning),
-          const InfoNote(text: 'Le stock se remplit ensuite par une entrée de stock dans chaque boutique.'),
+          if (!forOrder)
+            const InfoNote(text: 'Le stock se remplit ensuite par une entrée de stock dans chaque boutique.'),
           FilledButton(
             onPressed: busy || engine == null || brand == null || category == null ? null : _save,
-            child: const Text('Enregistrer le produit'),
+            child: Text(forOrder ? 'Mettre dans la commande' : 'Enregistrer le produit'),
           ),
         ]),
       ),
@@ -501,7 +582,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
 }
 
 // ---------------------------------------------------------------------------
-// Ruptures et commande fournisseur
+// Ruptures
 // ---------------------------------------------------------------------------
 
 class StockAlertsScreen extends ConsumerWidget {
@@ -541,128 +622,6 @@ class StockAlertsScreen extends ConsumerWidget {
           FilledButton(onPressed: () => context.push('/owner/stock/order'), child: const Text('Préparer une commande')),
         ]),
       ),
-    );
-  }
-}
-
-class SupplierOrderScreen extends ConsumerStatefulWidget {
-  const SupplierOrderScreen({super.key});
-
-  @override
-  ConsumerState<SupplierOrderScreen> createState() => _SupplierOrderScreenState();
-}
-
-class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
-  final _supplier = TextEditingController();
-  final Map<String, QtyLine> lines = {};
-  final Set<String> includedDemands = {};
-  String? destShopId;
-  bool prefilled = false;
-  bool busy = false;
-
-  @override
-  void dispose() {
-    _supplier.dispose();
-    super.dispose();
-  }
-
-  void _prefill(List<StockAlert> alerts) {
-    if (prefilled || alerts.isEmpty) return;
-    prefilled = true;
-    for (final a in alerts) {
-      lines.putIfAbsent(a.productId, () => QtyLine(productId: a.productId, name: a.productName, qty: 10));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final alerts = ref.watch(stockAlertsProvider).valueOrNull ?? const <StockAlert>[];
-    final demanded = ref.watch(openDemandedProvider).valueOrNull ?? const <DemandedProduct>[];
-    final shops = ref.watch(shopsProvider).valueOrNull ?? const <Shop>[];
-    final names = ref.watch(shopNamesProvider);
-    _prefill(alerts);
-
-    return Scaffold(
-      appBar: appBar('Préparer une commande', subtitle: 'Proposée à partir des ruptures et des demandes'),
-      body: PageBody(maxWidth: 760, children: [
-        const SectionTitle('Produits à commander'),
-        if (lines.isEmpty) const EmptyState('Aucun produit pour l’instant.'),
-        for (final l in lines.values)
-          AppCard(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(children: [
-              Expanded(child: Text(l.name, style: const TextStyle(fontWeight: FontWeight.w600))),
-              IconButton(
-                onPressed: () => setState(() {
-                  if (l.qty <= 1) {
-                    lines.remove(l.productId);
-                  } else {
-                    lines[l.productId] = l.copyWith(qty: l.qty - 1);
-                  }
-                }),
-                icon: const Icon(Icons.remove_circle_outline),
-              ),
-              Text('${l.qty}', style: const TextStyle(fontWeight: FontWeight.w700)),
-              IconButton(
-                onPressed: () => setState(() => lines[l.productId] = l.copyWith(qty: l.qty + 1)),
-                icon: const Icon(Icons.add_circle_outline),
-              ),
-            ]),
-          ),
-        OutlinedButton.icon(
-          icon: const Icon(Icons.add),
-          label: const Text('Ajouter un produit du catalogue'),
-          onPressed: () async {
-            final p = await pickProduct(context);
-            if (p != null) setState(() => lines[p.id] = QtyLine(productId: p.id, name: p.name, qty: lines[p.id]?.qty ?? 5));
-          },
-        ),
-        if (demanded.isNotEmpty) ...[
-          const SectionTitle('Demandés par des clients'),
-          for (final d in demanded)
-            CheckboxListTile(
-              value: includedDemands.contains(d.id),
-              onChanged: (v) => setState(() => v == true ? includedDemands.add(d.id) : includedDemands.remove(d.id)),
-              title: Text('${d.name} × ${d.qty}'),
-              subtitle: Text('${d.details} · ${names[d.shopId] ?? ''} · noté par ${d.createdByName}'),
-            ),
-        ],
-        TextField(controller: _supplier, decoration: const InputDecoration(labelText: 'Fournisseur')),
-        DropdownButtonFormField<String>(
-          value: destShopId,
-          decoration: const InputDecoration(labelText: 'Boutique de destination'),
-          items: [for (final s in shops) DropdownMenuItem(value: s.id, child: Text(s.name))],
-          onChanged: (v) => setState(() => destShopId = v),
-        ),
-        const InfoNote(text: 'À la réception, le magasinier valide l’entrée de stock dans la boutique de destination.'),
-        FilledButton(
-          onPressed: busy || destShopId == null || (lines.isEmpty && includedDemands.isEmpty)
-              ? null
-              : () async {
-                  setState(() => busy = true);
-                  final extras = demanded
-                      .where((d) => includedDemands.contains(d.id))
-                      .map((d) => {'name': d.name, 'details': d.details, 'qty': d.qty})
-                      .toList();
-                  final ok = await runAction(
-                    context,
-                    () => ref.read(repositoryProvider).createSupplierOrder(
-                          supplier: _supplier.text.trim(),
-                          destShopId: destShopId!,
-                          lines: lines.values.toList(),
-                          demandedIds: includedDemands.toList(),
-                          extraItems: extras,
-                          uid: ref.read(meProvider).id,
-                        ),
-                    success: 'Commande enregistrée.',
-                  );
-                  if (!mounted) return;
-                  setState(() => busy = false);
-                  if (ok) context.go('/owner/orders');
-                },
-          child: const Text('Envoyer la commande'),
-        ),
-      ]),
     );
   }
 }

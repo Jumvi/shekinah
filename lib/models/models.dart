@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 typedef Doc = DocumentSnapshot<Map<String, dynamic>>;
@@ -432,6 +434,105 @@ class SupplierOrder {
       lines: ((m['lines'] as List?) ?? const []).map((e) => QtyLine.fromMap(_map(e))).toList(),
       status: _str(m['status']),
       createdAt: _date(m['createdAt']),
+    );
+  }
+}
+
+/// Ligne d'une commande en préparation. Un nouveau produit n'a pas encore d'identifiant :
+/// il entre au catalogue en même temps que la commande est envoyée.
+class OrderDraftLine {
+  const OrderDraftLine({
+    required this.product,
+    required this.qty,
+    this.unitCost,
+    this.photo,
+    this.demandedIds = const {},
+  });
+
+  final Product product;
+  final int qty;
+
+  /// Prix d'achat ; null tant qu'il n'est pas saisi.
+  final double? unitCost;
+  final Uint8List? photo;
+
+  /// Demandes de clients servies par cette ligne.
+  final Set<String> demandedIds;
+
+  bool get isNew => product.id.isEmpty;
+  bool get hasCost => (unitCost ?? 0) > 0;
+
+  OrderDraftLine copyWith({Product? product, int? qty, Set<String>? demandedIds}) => OrderDraftLine(
+        product: product ?? this.product,
+        qty: qty ?? this.qty,
+        unitCost: unitCost,
+        photo: photo,
+        demandedIds: demandedIds ?? this.demandedIds,
+      );
+
+  /// À part de `copyWith`, car le prix peut aussi être effacé.
+  OrderDraftLine withCost(double? cost) =>
+      OrderDraftLine(product: product, qty: qty, unitCost: cost, photo: photo, demandedIds: demandedIds);
+
+  OrderEstimateLine toEstimate() =>
+      OrderEstimateLine(name: product.name, qty: qty, unitCost: unitCost ?? 0, salePrice: product.price);
+}
+
+class OrderEstimateLine {
+  const OrderEstimateLine({required this.name, required this.qty, required this.unitCost, required this.salePrice});
+
+  final String name;
+  final int qty;
+  final double unitCost;
+  final double salePrice;
+
+  double get purchases => qty * unitCost;
+  double get sales => qty * salePrice;
+  double get profit => sales - purchases;
+
+  Map<String, dynamic> toMap() => {'name': name, 'qty': qty, 'unitCost': unitCost, 'salePrice': salePrice};
+
+  factory OrderEstimateLine.fromMap(Map<String, dynamic> m) => OrderEstimateLine(
+        name: _str(m['name']),
+        qty: _int(m['qty']),
+        unitCost: _num(m['unitCost']),
+        salePrice: _num(m['salePrice']),
+      );
+}
+
+/// Prix, frais, charges et stock au jour de la commande. Figés : le bénéfice prévu ne bouge
+/// plus si un prix ou un loyer change ensuite. Réservé au propriétaire.
+class OrderEstimate {
+  const OrderEstimate({
+    required this.orderId,
+    required this.lines,
+    required this.fees,
+    required this.fixedCharges,
+    required this.stockValue,
+  });
+
+  final String orderId;
+  final List<OrderEstimateLine> lines;
+  final double fees;
+  final double fixedCharges;
+  final double stockValue;
+
+  Map<String, dynamic> toNewDocument() => {
+        'lines': lines.map((l) => l.toMap()).toList(),
+        'fees': fees,
+        'fixedCharges': fixedCharges,
+        'stockValue': stockValue,
+        'createdAt': FieldValue.serverTimestamp(),
+      };
+
+  factory OrderEstimate.fromDoc(Doc d) {
+    final m = d.data() ?? const {};
+    return OrderEstimate(
+      orderId: d.id,
+      lines: ((m['lines'] as List?) ?? const []).map((e) => OrderEstimateLine.fromMap(_map(e))).toList(),
+      fees: _num(m['fees']),
+      fixedCharges: _num(m['fixedCharges']),
+      stockValue: _num(m['stockValue']),
     );
   }
 }
