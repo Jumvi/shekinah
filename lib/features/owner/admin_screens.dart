@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/theme.dart';
 import '../../core/data_table_card.dart';
@@ -11,6 +9,8 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import 'shops_screen.dart';
+import 'staff_dialogs.dart';
 
 // ---------------------------------------------------------------------------
 // Menu « Plus »
@@ -40,6 +40,9 @@ class MoreScreen extends ConsumerWidget {
       body: PageBody(maxWidth: 760, children: [
         Card(
           child: Column(children: [
+            item('Boutiques', 'Ajouter ou renommer une boutique', Icons.storefront_outlined,
+                () => context.push('/owner/shops')),
+            const Divider(),
             item('Utilisateurs', '${users.where((u) => u.active).length} comptes actifs', Icons.people_outline,
                 () => context.push('/owner/users')),
             const Divider(),
@@ -56,6 +59,9 @@ class MoreScreen extends ConsumerWidget {
             const Divider(),
             item('Commandes fournisseurs', 'Suivi des commandes envoyées', Icons.local_shipping_outlined,
                 () => context.push('/owner/orders')),
+            const Divider(),
+            item('Réductions et corrections', 'Prix réduits et quantités corrigées par l’équipe', Icons.sell_outlined,
+                () => context.push('/owner/notices')),
             const Divider(),
             item('Taux du dollar', '1 USD = ${integer(rate)} FC', Icons.currency_exchange, () => _editRate(context, ref, rate)),
             if (!ref.watch(isDemoProvider)) ...[
@@ -149,9 +155,16 @@ class UsersScreen extends ConsumerWidget {
               toggle(u),
               PopupMenuButton<String>(
                 tooltip: 'Autres actions',
-                onSelected: (a) => a == 'code' ? _newCode(context, ref, u) : _unlinkPhone(context, ref, u),
+                onSelected: (a) => switch (a) {
+                  'code' => renewActivationCode(context, ref, u),
+                  'email' => fixStaffEmail(context, ref, u),
+                  'shops' => showManagerShops(context, ref, u),
+                  _ => _unlinkPhone(context, ref, u),
+                },
                 itemBuilder: (_) => [
                   const PopupMenuItem(value: 'code', child: Text('Nouveau code de connexion')),
+                  if (!u.activated) const PopupMenuItem(value: 'email', child: Text('Corriger l’e-mail')),
+                  if (u.realRole == Role.manager) const PopupMenuItem(value: 'shops', child: Text('Boutiques du gérant')),
                   if (u.phoneLinked) const PopupMenuItem(value: 'phone', child: Text('Retirer son téléphone de pointage')),
                 ],
               ),
@@ -183,7 +196,7 @@ class UsersScreen extends ConsumerWidget {
               columns: [
                 TableCol('Utilisateur', person, sortKey: (u) => u.name.toLowerCase()),
                 TableCol('Rôle', (u) => Text(roleLabel(u.realRole)), sortKey: (u) => u.realRole.index),
-                TableCol('Boutique', (u) => Text(names[u.homeShopId] ?? '—'), sortKey: (u) => names[u.homeShopId] ?? ''),
+                TableCol('Boutique', (u) => Text(shopsLabel(u, names)), sortKey: (u) => names[u.homeShopId] ?? ''),
                 TableCol('Actif', actions, sortKey: (u) => u.active ? 0 : 1),
               ],
               mobileTile: (u) => AppCard(
@@ -192,7 +205,7 @@ class UsersScreen extends ConsumerWidget {
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       person(u),
                       const SizedBox(height: 4),
-                      Text('${roleLabel(u.realRole)}${u.homeShopId == null ? '' : ' · ${names[u.homeShopId] ?? ''}'}',
+                      Text('${roleLabel(u.realRole)}${u.homeShopId == null ? '' : ' · ${shopsLabel(u, names)}'}',
                           style: const TextStyle(color: AppColors.muted, fontSize: 12)),
                     ]),
                   ),
@@ -208,83 +221,13 @@ class UsersScreen extends ConsumerWidget {
   }
 }
 
-Future<bool> _confirm(BuildContext context, String title, String text) async =>
-    await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: Text(text),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Continuer')),
-        ],
-      ),
-    ) ??
-    false;
-
-Future<void> _newCode(BuildContext context, WidgetRef ref, UserProfile u) async {
-  if (!await _confirm(context, 'Nouveau code pour ${u.name} ?',
-      'L’ancien code ne marchera plus. Avec le nouveau, la personne choisira un nouveau mot de passe.')) {
-    return;
-  }
-  if (!context.mounted) return;
-  String? code;
-  await runAction(context, () async => code = await ref.read(repositoryProvider).resetActivationCode(u.id));
-  if (code != null && context.mounted) {
-    await showActivationCode(context, name: u.name, email: u.email, phone: u.phone, code: code!);
-  }
-}
-
 Future<void> _unlinkPhone(BuildContext context, WidgetRef ref, UserProfile u) async {
-  if (!await _confirm(context, 'Retirer le téléphone de ${u.name} ?',
+  if (!await confirmAction(context, 'Retirer le téléphone de ${u.name} ?',
       'Il ne pourra plus servir à pointer. La personne pourra en lier un autre depuis son profil.')) {
     return;
   }
   if (!context.mounted) return;
   await runAction(context, () => ref.read(repositoryProvider).unlinkPhone(u.id), success: 'Téléphone retiré.');
-}
-
-/// Affiche le code une seule fois : le serveur n'en garde qu'une empreinte.
-Future<void> showActivationCode(BuildContext context,
-    {required String name, required String email, required String phone, required String code}) {
-  final message = 'Bonjour $name, voici votre code de première connexion à l’application La Shekinah GFS : $code\n'
-      'E-mail : $email\nOuvrez l’application, touchez « Première connexion » et choisissez votre mot de passe. '
-      'Le code est valable 7 jours.';
-  return showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (ctx) => AlertDialog(
-      title: Text('Code de $name'),
-      content: Column(mainAxisSize: MainAxisSize.min, children: [
-        SelectableText(code, style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w700, letterSpacing: 8)),
-        const SizedBox(height: 12),
-        const Text('Valable 7 jours. Notez-le ou envoyez-le maintenant : il ne sera plus affiché.', textAlign: TextAlign.center),
-        const SizedBox(height: 16),
-        Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
-          TextButton.icon(
-            onPressed: () async {
-              final messenger = ScaffoldMessenger.of(ctx);
-              await Clipboard.setData(ClipboardData(text: message));
-              messenger.showSnackBar(const SnackBar(content: Text('Message copié.')));
-            },
-            icon: const Icon(Icons.copy),
-            label: const Text('Copier'),
-          ),
-          TextButton.icon(
-            onPressed: () => runAction(ctx, () async {
-              // Avec un numéro international, WhatsApp ouvre directement la bonne conversation.
-              final number = phone.trim().startsWith('+') ? phone.replaceAll(RegExp(r'\D'), '') : '';
-              final uri = Uri.https('wa.me', '/$number', {'text': message});
-              if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) throw 'WhatsApp ne s’ouvre pas.';
-            }),
-            icon: const Icon(Icons.chat_outlined),
-            label: const Text('WhatsApp'),
-          ),
-        ]),
-      ]),
-      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('J’ai transmis le code'))],
-    ),
-  );
 }
 
 class UserFormScreen extends ConsumerStatefulWidget {
@@ -301,6 +244,9 @@ class _UserFormScreenState extends ConsumerState<UserFormScreen> {
   final _phone = TextEditingController();
   Role role = Role.seller;
   String? shopId;
+
+  /// Pour un gérant, qui peut avoir plusieurs boutiques.
+  List<String> shopIds = const [];
   bool busy = false;
 
   @override
@@ -340,17 +286,38 @@ class _UserFormScreenState extends ConsumerState<UserFormScreen> {
             label: roleLabel,
             onSelected: (r) => setState(() => role = r),
           ),
-          if (needsShop)
-            DropdownButtonFormField<String>(
-              initialValue: shopId,
+          if (needsShop) ...[
+            if (role == Role.manager) ...[
+              const SectionTitle('Boutiques'),
+              ShopsPicker(selected: shopIds, onChanged: (v) => setState(() => shopIds = v)),
+            ] else DropdownButtonFormField<String>(
+              // Une boutique créée d'ici est choisie dès qu'elle arrive dans la liste.
+              key: ValueKey(shops.any((s) => s.id == shopId) ? shopId : null),
+              initialValue: shops.any((s) => s.id == shopId) ? shopId : null,
               decoration: const InputDecoration(labelText: 'Boutique'),
               items: [for (final s in shops) DropdownMenuItem(value: s.id, child: Text(s.name))],
               onChanged: (v) => setState(() => shopId = v),
               validator: (v) => v == null ? 'Choisissez une boutique' : null,
             ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () async {
+                  final id = await showShopDialog(context);
+                  if (id == null || !mounted) return;
+                  setState(() {
+                    shopId = id;
+                    if (role == Role.manager) shopIds = [...shopIds, id];
+                  });
+                },
+                icon: const Icon(Icons.add_business_outlined),
+                label: Text(shops.isEmpty ? 'Créer la première boutique' : 'Nouvelle boutique'),
+              ),
+            ),
+          ],
           const InfoNote(text: 'Un code à 6 chiffres s’affichera ensuite. Donnez-le à la personne : elle choisira elle-même son mot de passe.'),
           FilledButton(
-            onPressed: busy
+            onPressed: busy || (role == Role.manager && shopIds.isEmpty)
                 ? null
                 : () async {
                     if (!_form.currentState!.validate()) return;
@@ -363,7 +330,7 @@ class _UserFormScreenState extends ConsumerState<UserFormScreen> {
                             email: _email.text.trim(),
                             phone: _phone.text.trim(),
                             role: role,
-                            shopId: needsShop ? shopId : null,
+                            shopIds: role == Role.manager ? shopIds : [if (needsShop && shopId != null) shopId!],
                           ),
                       success: 'Compte créé.',
                     );
@@ -420,7 +387,7 @@ class _PermissionsScreenState extends ConsumerState<PermissionsScreen> {
             value: selected?.id,
             decoration: const InputDecoration(labelText: 'Gérant'),
             items: [
-              for (final m in managers) DropdownMenuItem(value: m.id, child: Text('${m.name} · ${names[m.shopId] ?? ''}')),
+              for (final m in managers) DropdownMenuItem(value: m.id, child: Text('${m.name} · ${shopsLabel(m, names)}')),
             ],
             onChanged: (v) => setState(() {
               managerId = v;

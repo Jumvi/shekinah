@@ -90,12 +90,12 @@ async function dailyAlerts() {
 const {
   decideRequest, createStaffUser, setUserActive, setManagerPermissions, setUserRole, profitReport, refreshStockAlerts,
   resetActivationCode, activateAccount, updateMyProfile, setPunchCode, linkPhone, unlinkPhone, registerTablet, tabletTeam,
-  correctAttendance,
+  correctAttendance, deleteUser, setManagerShops, setStaffEmail, adjustStock,
 } = functions;
 const callables = {
   decideRequest, createStaffUser, setUserActive, setManagerPermissions, setUserRole, profitReport, refreshStockAlerts,
   resetActivationCode, activateAccount, updateMyProfile, setPunchCode, linkPhone, unlinkPhone, registerTablet, tabletTeam,
-  correctAttendance,
+  correctAttendance, deleteUser, setManagerShops, setStaffEmail, adjustStock,
 };
 
 const app = express();

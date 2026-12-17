@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/theme.dart';
+import '../../core/discount.dart';
 import '../../core/format.dart';
 import '../../core/responsive.dart';
 import '../../core/widgets.dart';
@@ -14,10 +15,19 @@ import '../../models/models.dart';
 // ---------------------------------------------------------------------------
 
 class CartLine {
-  const CartLine(this.product, this.qty);
+  const CartLine(this.product, this.qty, {this.price});
   final Product product;
   final int qty;
-  double get total => product.price * qty;
+
+  /// Prix négocié, ou null au prix catalogue.
+  final double? price;
+
+  double get unitPrice => price == null || price! > product.price ? product.price : price!;
+  double get total => unitPrice * qty;
+  double get discount => (product.price - unitPrice) * qty;
+
+  SaleLine toSaleLine() =>
+      SaleLine(productId: product.id, name: product.name, qty: qty, unitPrice: unitPrice, listPrice: product.price);
 }
 
 class CartNotifier extends Notifier<Map<String, CartLine>> {
@@ -26,7 +36,7 @@ class CartNotifier extends Notifier<Map<String, CartLine>> {
 
   void add(Product p) {
     final current = state[p.id]?.qty ?? 0;
-    state = {...state, p.id: CartLine(p, current + 1)};
+    state = {...state, p.id: CartLine(p, current + 1, price: state[p.id]?.price)};
   }
 
   void setQty(String productId, int qty) {
@@ -36,9 +46,17 @@ class CartNotifier extends Notifier<Map<String, CartLine>> {
     if (qty <= 0) {
       next.remove(productId);
     } else {
-      next[productId] = CartLine(line.product, qty);
+      next[productId] = CartLine(line.product, qty, price: line.price);
     }
     state = next;
+  }
+
+  /// Prix négocié pour ce client ; null revient au prix catalogue.
+  void setPrice(String productId, double? price) {
+    final line = state[productId];
+    if (line == null) return;
+    final reduced = price != null && price < line.product.price;
+    state = {...state, productId: CartLine(line.product, line.qty, price: reduced ? price : null)};
   }
 
   void clear() => state = {};
@@ -47,6 +65,7 @@ class CartNotifier extends Notifier<Map<String, CartLine>> {
 final cartProvider = NotifierProvider<CartNotifier, Map<String, CartLine>>(CartNotifier.new);
 
 double cartTotal(Map<String, CartLine> cart) => cart.values.fold(0, (s, l) => s + l.total);
+double cartDiscount(Map<String, CartLine> cart) => cart.values.fold(0, (s, l) => s + l.discount);
 int cartPieces(Map<String, CartLine> cart) => cart.values.fold(0, (s, l) => s + l.qty);
 
 // ---------------------------------------------------------------------------
@@ -232,10 +251,11 @@ class CartPanel extends ConsumerWidget {
     final rate = ref.watch(usdToCdfProvider);
     final notifier = ref.read(cartProvider.notifier);
     final total = cartTotal(cart);
-    return Container(
+    return Material(
       color: Colors.white,
-      padding: const EdgeInsets.all(16),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Text('Panier · ${cartPieces(cart)} pièces', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         const SizedBox(height: 8),
         Expanded(
@@ -246,7 +266,19 @@ class CartPanel extends ConsumerWidget {
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(l.product.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                      subtitle: Text('${l.qty} × ${usd(l.product.price)}'),
+                      onTap: () => _editPrice(context, notifier, l),
+                      subtitle: Text.rich(TextSpan(children: [
+                        TextSpan(text: '${l.qty} × '),
+                        if (l.discount > 0)
+                          TextSpan(
+                              text: '${usd(l.product.price)} ',
+                              style: const TextStyle(decoration: TextDecoration.lineThrough, color: AppColors.muted)),
+                        TextSpan(
+                            text: usd(l.unitPrice),
+                            style: l.discount > 0 ? const TextStyle(color: AppColors.warning, fontWeight: FontWeight.w600) : null),
+                        if (l.discount <= 0)
+                          const TextSpan(text: ' · réduire', style: TextStyle(color: AppColors.info)),
+                      ])),
                       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                         IconButton(
                           icon: const Icon(Icons.remove_circle_outline),
@@ -258,13 +290,78 @@ class CartPanel extends ConsumerWidget {
                 ]),
         ),
         const Divider(),
+        if (cartDiscount(cart) > 0) ValueRow('Réduction', usd(-cartDiscount(cart)), valueColor: AppColors.warning),
         ValueRow('Total', usd(total), bold: true),
         ValueRow('En francs congolais', cdf(total, rate), valueColor: AppColors.muted),
         if (onCheckout != null) ...[
           const SizedBox(height: 12),
           FilledButton(onPressed: cart.isEmpty ? null : onCheckout, child: const Text('Encaisser')),
         ],
-      ]),
+        ]),
+      ),
+    );
+  }
+}
+
+Future<void> _editPrice(BuildContext context, CartNotifier notifier, CartLine line) async {
+  final price = await showDialog<double>(context: context, builder: (_) => _PriceDialog(line: line));
+  if (price != null) notifier.setPrice(line.product.id, price);
+}
+
+/// Réduction sur une ligne du panier ; le motif est demandé au paiement.
+class _PriceDialog extends StatefulWidget {
+  const _PriceDialog({required this.line});
+  final CartLine line;
+
+  @override
+  State<_PriceDialog> createState() => _PriceDialogState();
+}
+
+class _PriceDialogState extends State<_PriceDialog> {
+  late final _price = TextEditingController(text: amountInput(widget.line.unitPrice));
+
+  @override
+  void dispose() {
+    _price.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final catalog = widget.line.product.price;
+    final price = ((parseAmount(_price.text) ?? 0) * 100).round() / 100;
+    final valid = price > 0 && price <= catalog;
+    return AlertDialog(
+      title: const Text('Prix pour ce client'),
+      content: SizedBox(
+        width: 400,
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('${widget.line.product.name} × ${widget.line.qty}', style: const TextStyle(fontWeight: FontWeight.w600)),
+            ValueRow('Prix catalogue', usd(catalog)),
+            TextField(
+              controller: _price,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: 'Prix par pièce',
+                suffixText: 'USD',
+                errorText: price > catalog ? 'Pas plus que le prix catalogue' : null,
+                helperText: valid && price < catalog ? 'Réduction : ${usd((catalog - price) * widget.line.qty)}' : null,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 12),
+            const InfoNote(text: 'Le propriétaire voit chaque réduction. Vous indiquerez le motif au paiement.'),
+          ]),
+        ),
+      ),
+      actions: [
+        if (widget.line.discount > 0)
+          TextButton(onPressed: () => Navigator.pop(context, catalog), child: const Text('Prix catalogue')),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
+        TextButton(onPressed: valid ? () => Navigator.pop(context, price) : null, child: const Text('Appliquer')),
+      ],
     );
   }
 }
@@ -338,9 +435,12 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
   final _customer = TextEditingController();
   final _phone = TextEditingController();
   DateTime? dueDate;
+  String? reason;
+  final _otherReason = TextEditingController();
 
   @override
   void dispose() {
+    _otherReason.dispose();
     _customer.dispose();
     _phone.dispose();
     super.dispose();
@@ -352,6 +452,9 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
     final cart = ref.watch(cartProvider);
     final names = ref.watch(shopNamesProvider);
     final debtReady = mode != PaymentMode.debt || _customer.text.trim().isNotEmpty;
+    final discount = cartDiscount(cart);
+    final discountReason = reason == otherDiscountReason ? _otherReason.text.trim() : (reason ?? '');
+    final discountReady = discount <= 0 || discountReason.isNotEmpty;
 
     return Scaffold(
       appBar: AppBar(
@@ -360,6 +463,22 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
       ),
       body: PageBody(maxWidth: 640, children: [
         SizedBox(height: 320, child: Card(clipBehavior: Clip.antiAlias, child: const CartPanel())),
+        if (discount > 0) ...[
+          SectionTitle('Motif de la réduction de ${usd(discount)}'),
+          ChoiceRow<String?>(
+            options: discountReasons,
+            selected: reason,
+            label: (r) => r!,
+            onSelected: (r) => setState(() => reason = r),
+          ),
+          if (reason == otherDiscountReason)
+            TextField(
+              controller: _otherReason,
+              decoration: const InputDecoration(labelText: 'Précisez le motif'),
+              onChanged: (_) => setState(() {}),
+            ),
+          const InfoNote(text: 'Le propriétaire est informé de cette réduction.'),
+        ],
         const SectionTitle('Mode de paiement'),
         ChoiceRow<PaymentMode>(
           options: PaymentMode.values,
@@ -387,13 +506,10 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
           ),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: AppColors.success, foregroundColor: Colors.white),
-          onPressed: cart.isEmpty || !debtReady
+          onPressed: cart.isEmpty || !debtReady || !discountReady
               ? null
               : () {
-                  final lines = [
-                    for (final l in cart.values)
-                      SaleLine(productId: l.product.id, name: l.product.name, qty: l.qty, unitPrice: l.product.price),
-                  ];
+                  final lines = [for (final l in cart.values) l.toSaleLine()];
                   runOffline(
                     context,
                     () => ref.read(repositoryProvider).createSale(
@@ -403,6 +519,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                           customerName: _customer.text.trim(),
                           customerPhone: _phone.text.trim(),
                           dueDate: dueDate,
+                          discountReason: discount > 0 ? discountReason : null,
                         ),
                     success: mode == PaymentMode.debt
                         ? 'Dette envoyée au propriétaire pour confirmation.'

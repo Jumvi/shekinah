@@ -62,3 +62,50 @@ export function stockAlert(
   if (daysLeft < minDays) return {level: 'low', daysLeft: Math.round(daysLeft * 10) / 10, avgDaily};
   return null;
 }
+
+export interface PricedLine {
+  productId: string;
+  qty: number;
+  unitPrice: number;
+  /** Prix catalogue vu par le vendeur ; absent des anciennes versions de l'application. */
+  listPrice?: number;
+}
+
+const cents = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * Réduction d'une vente, comparée au prix catalogue connu du serveur.
+ * `undeclared` : une ligne est sous le catalogue sans que le vendeur l'ait signalée.
+ * Même calcul dans lib/core/discount.dart.
+ */
+export function saleDiscount<T extends PricedLine>(lines: T[], catalog: Map<string, number>) {
+  let total = 0;
+  let undeclared = false;
+  const priced = lines.map((l) => {
+    const reference = Math.max(l.listPrice ?? 0, catalog.get(l.productId) ?? 0);
+    const gap = cents(reference - l.unitPrice);
+    if (l.qty <= 0 || gap <= 0) return {...l, listPrice: l.unitPrice};
+    total += gap * l.qty;
+    if (!(cents((l.listPrice ?? 0) - l.unitPrice) > 0)) undeclared = true;
+    return {...l, listPrice: reference};
+  });
+  return {lines: priced, total: cents(total), undeclared};
+}
+
+/** Écart à appliquer pour passer à la quantité comptée, ou null si elle n'est pas valable. */
+export function stockCorrection(current: number, counted: unknown): number | null {
+  if (typeof counted !== 'number' || !Number.isInteger(counted) || counted < 0 || counted > 1_000_000) return null;
+  return counted - current;
+}
+
+/** Boutiques d'un compte : un gérant peut en avoir plusieurs, les autres rôles une seule. */
+export function assignedShops(user: {role?: string; shopId?: string | null; shopIds?: string[]}): string[] {
+  if (user.role === 'manager' && user.shopIds?.length) return user.shopIds;
+  return user.shopId ? [user.shopId] : [];
+}
+
+/** Boutique ouverte : celle choisie si elle est toujours attribuée, sinon la principale. Voir myShop() dans firestore.rules. */
+export function activeShop(user: {role?: string; shopId?: string | null; shopIds?: string[]; viewShopId?: string | null}): string | null {
+  if (user.role === 'admin') return user.viewShopId ?? null;
+  return user.viewShopId && assignedShops(user).includes(user.viewShopId) ? user.viewShopId : user.shopId ?? null;
+}

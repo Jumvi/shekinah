@@ -78,8 +78,9 @@ final stockProvider =
 final stockForProductProvider = StreamProvider.family<List<StockLevel>, String>(
     (ref, productId) => ref.watch(repositoryProvider).stockForProduct(productId));
 
-final movementsProvider =
-    StreamProvider.family<List<Movement>, String>((ref, productId) => ref.watch(repositoryProvider).movements(productId));
+/// Derniers mouvements d'un produit, dans une boutique ou dans toutes (propriétaire seulement).
+final movementsProvider = StreamProvider.family<List<Movement>, ({String productId, String? shopId})>(
+    (ref, q) => ref.watch(repositoryProvider).movements(q.productId, shopId: q.shopId));
 
 final stockAlertsProvider = StreamProvider<List<StockAlert>>((ref) => ref.watch(repositoryProvider).stockAlerts());
 
@@ -118,6 +119,20 @@ final expensesProvider = StreamProvider.family<List<Expense>, Period>(
 
 final pendingRequestsProvider =
     StreamProvider<List<AppRequest>>((ref) => ref.watch(repositoryProvider).pendingRequests());
+
+final discountedSalesProvider = StreamProvider<List<Sale>>((ref) => ref.watch(repositoryProvider).discountedSales());
+
+final stockCorrectionsProvider =
+    StreamProvider<List<Movement>>((ref) => ref.watch(repositoryProvider).stockCorrections());
+
+/// Réductions et corrections que le propriétaire n'a pas encore vues.
+final newNoticesProvider = Provider<int>((ref) {
+  final seen = ref.watch(meProvider.select((me) => me.noticesSeenAt));
+  bool isNew(DateTime? d) => d != null && (seen == null || d.isAfter(seen));
+  final sales = ref.watch(discountedSalesProvider).valueOrNull ?? const <Sale>[];
+  final corrections = ref.watch(stockCorrectionsProvider).valueOrNull ?? const <Movement>[];
+  return sales.where((s) => isNew(s.createdAt)).length + corrections.where((m) => isNew(m.createdAt)).length;
+});
 
 final myRequestsProvider = StreamProvider<List<AppRequest>>((ref) {
   final me = ref.watch(meProvider);

@@ -8,6 +8,7 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import '../owner/staff_dialogs.dart';
 import '../shell/view_switcher.dart';
 
 Tone roleTone(Role r) => switch (r) {
@@ -183,7 +184,7 @@ class _AdminUsersScreenState extends ConsumerState<AdminUsersScreen> {
         builder: (all) {
           final list = all.where((u) {
             if (role != null && u.realRole != role) return false;
-            if (shopId != null && u.homeShopId != shopId) return false;
+            if (shopId != null && !u.shopIds.contains(shopId)) return false;
             return true;
           }).toList();
           return PageBody(children: [
@@ -212,7 +213,7 @@ class _AdminUsersScreenState extends ConsumerState<AdminUsersScreen> {
                 TableCol('Utilisateur', (u) => _UserCell(user: u), sortKey: (u) => u.name.toLowerCase()),
                 TableCol('Rôle', (u) => Tag(roleLabel(u.realRole), tone: roleTone(u.realRole)),
                     sortKey: (u) => u.realRole.index),
-                TableCol('Boutique', (u) => Text(names[u.homeShopId] ?? '—'),
+                TableCol('Boutique', (u) => Text(shopsLabel(u, names)),
                     sortKey: (u) => names[u.homeShopId] ?? ''),
                 TableCol('Téléphone', (u) => Text(u.phone.isEmpty ? '—' : u.phone)),
                 TableCol('Statut', (u) => _StatusTag(active: u.active), sortKey: (u) => u.active ? 0 : 1),
@@ -244,7 +245,8 @@ class _UserCell extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tone = roleTone(user.realRole);
-    final shop = ref.watch(shopNamesProvider)[user.homeShopId];
+    final names = ref.watch(shopNamesProvider);
+    final shop = user.shopIds.isEmpty ? null : shopsLabel(user, names);
     return Row(mainAxisSize: MainAxisSize.min, children: [
       CircleAvatar(
         radius: 17,
@@ -292,16 +294,35 @@ class _UserActions extends ConsumerWidget {
         switch (a) {
           case 'role':
             await showDialog<void>(context: context, builder: (_) => _RoleDialog(user: user));
+          case 'code':
+            await renewActivationCode(context, ref, user);
+          case 'email':
+            await fixStaffEmail(context, ref, user);
+          case 'shops':
+            await showManagerShops(context, ref, user);
           case 'access':
             context.go('/admin/access');
           case 'toggle':
             await runAction(context, () => repo.setUserActive(user.id, !user.active),
                 success: user.active ? 'Compte suspendu.' : 'Compte réactivé.');
+          case 'delete':
+            if (await _confirmDelete(context, user) && context.mounted) {
+              await runAction(context, () => repo.deleteUser(user.id), success: 'Compte supprimé.');
+            }
         }
       },
       itemBuilder: (_) => [
         const PopupMenuItem(
             value: 'role', child: ListTile(leading: Icon(Icons.badge_outlined), title: Text('Changer le rôle'))),
+        if (user.active)
+          const PopupMenuItem(
+              value: 'code', child: ListTile(leading: Icon(Icons.pin_outlined), title: Text('Nouveau code de connexion'))),
+        if (!user.activated)
+          const PopupMenuItem(
+              value: 'email', child: ListTile(leading: Icon(Icons.alternate_email), title: Text('Corriger l’e-mail'))),
+        if (user.realRole == Role.manager)
+          const PopupMenuItem(
+              value: 'shops', child: ListTile(leading: Icon(Icons.storefront_outlined), title: Text('Boutiques du gérant'))),
         if (user.realRole == Role.manager)
           const PopupMenuItem(
               value: 'access', child: ListTile(leading: Icon(Icons.lock_open_outlined), title: Text('Autorisations'))),
@@ -313,10 +334,38 @@ class _UserActions extends ConsumerWidget {
             title: Text(user.active ? 'Suspendre' : 'Réactiver'),
           ),
         ),
+        const PopupMenuItem(
+          value: 'delete',
+          child: ListTile(
+            leading: Icon(Icons.delete_outline, color: AppColors.danger),
+            title: Text('Supprimer', style: TextStyle(color: AppColors.danger)),
+          ),
+        ),
       ],
     );
   }
 }
+
+Future<bool> _confirmDelete(BuildContext context, UserProfile user) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Supprimer le compte de ${user.name} ?'),
+        content: Text('${user.email}\n\n'
+            'La suppression est définitive : la personne ne pourra plus se connecter ni pointer. '
+            'Ses ventes, dépenses et présences déjà enregistrées sont conservées.\n\n'
+            'Pour une absence ou un doute, choisissez plutôt « Suspendre ».'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuler')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Supprimer définitivement'),
+          ),
+        ],
+      ),
+    ) ??
+    false;
 
 class _RoleDialog extends ConsumerStatefulWidget {
   const _RoleDialog({required this.user});
@@ -328,7 +377,7 @@ class _RoleDialog extends ConsumerStatefulWidget {
 
 class _RoleDialogState extends ConsumerState<_RoleDialog> {
   late Role role = widget.user.realRole;
-  late String? shopId = widget.user.homeShopId;
+  late List<String> shopIds = widget.user.shopIds;
   bool busy = false;
 
   @override
@@ -348,11 +397,13 @@ class _RoleDialogState extends ConsumerState<_RoleDialog> {
           ),
           if (needsShop) ...[
             const SizedBox(height: 16),
-            DropdownButtonFormField<String>(
-              initialValue: shops.any((s) => s.id == shopId) ? shopId : null,
+            if (role == Role.manager)
+              ShopsPicker(selected: shopIds, onChanged: (v) => setState(() => shopIds = v))
+            else DropdownButtonFormField<String>(
+              initialValue: shops.any((s) => s.id == shopIds.firstOrNull) ? shopIds.first : null,
               decoration: const InputDecoration(labelText: 'Boutique'),
               items: [for (final s in shops) DropdownMenuItem(value: s.id, child: Text(s.name))],
-              onChanged: (v) => setState(() => shopId = v),
+              onChanged: (v) => setState(() => shopIds = [if (v != null) v]),
             ),
           ],
           if (role == Role.admin) ...[
@@ -365,13 +416,14 @@ class _RoleDialogState extends ConsumerState<_RoleDialog> {
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
         FilledButton(
           style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
-          onPressed: busy || (needsShop && shopId == null)
+          onPressed: busy || (needsShop && shopIds.isEmpty)
               ? null
               : () async {
                   setState(() => busy = true);
                   final ok = await runAction(
                     context,
-                    () => ref.read(repositoryProvider).setUserRole(widget.user.id, role, needsShop ? shopId : null),
+                    () => ref.read(repositoryProvider).setUserRole(
+                        widget.user.id, role, needsShop ? (role == Role.manager ? shopIds : [shopIds.first]) : const []),
                     success: 'Rôle mis à jour.',
                   );
                   if (!context.mounted) return;
@@ -450,7 +502,7 @@ class AdminAccessScreen extends ConsumerWidget {
                 countLabel: (n) => '$n gérants',
                 columns: [
                   TableCol('Gérant', (u) => _UserCell(user: u), sortKey: (u) => u.name.toLowerCase()),
-                  TableCol('Boutique', (u) => Text(names[u.homeShopId] ?? '—'),
+                  TableCol('Boutique', (u) => Text(shopsLabel(u, names)),
                       sortKey: (u) => names[u.homeShopId] ?? ''),
                   for (final p in ManagerPermission.all)
                     TableCol(

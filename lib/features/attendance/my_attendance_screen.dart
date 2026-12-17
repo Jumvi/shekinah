@@ -39,6 +39,7 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
       final position = device.position();
       String? qr;
       if (ref.read(isDemoProvider)) {
+        if (!await _explainDemoPunch()) return;
         final tablet = (await device.tablet())!;
         qr = tabletQr(tablet.tabletId, tablet.secret, DateTime.now());
       } else {
@@ -76,6 +77,24 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
       if (mounted) setState(() => busy = false);
     }
   }
+
+  /// En mode test, ni caméra ni capteur : on montre les étapes que la vraie application impose.
+  Future<bool> _explainDemoPunch() async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Mode test : étapes simulées'),
+          content: const Text('Dans la vraie application, il faut :\n\n'
+              '1. scanner le QR affiché sur la tablette de la boutique ;\n'
+              '2. poser son doigt sur le téléphone lié à son compte.\n\n'
+              'L’empreinte remplace le code personnel. Le code à 4 chiffres est demandé sur la tablette.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Simuler le scan et l’empreinte')),
+          ],
+        ),
+      ) ??
+      false;
 
   @override
   Widget build(BuildContext context) {

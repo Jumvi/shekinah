@@ -25,7 +25,9 @@ String requestDetail(AppRequest r) {
       final diff = ((p['outQty'] ?? 0) as num) * ((p['outPrice'] ?? 0) as num) - ((p['inQty'] ?? 0) as num) * ((p['inPrice'] ?? 0) as num);
       return 'Rend : ${p['inName']} × ${p['inQty']} · Reçoit : ${p['outName']} × ${p['outQty']} · différence ${usd(diff)}';
     case 'debt':
-      return 'Vente à crédit : les pièces ne sortent du stock qu’après votre confirmation.';
+      final discount = (p['discountTotal'] as num?) ?? 0;
+      return 'Vente à crédit : les pièces ne sortent du stock qu’après votre confirmation.'
+          '${discount > 0 ? '\nRéduction de ${usd(discount)} · motif : ${p['discountReason'] ?? 'non signalée par le vendeur'}' : ''}';
     case 'manager_change':
       if (p['action'] == 'setPrice') return 'Nouveau prix proposé : ${usd((p['price'] as num?) ?? 0)}';
       final prod = (p['product'] as Map?) ?? const {};

@@ -6,7 +6,7 @@ Une seule application (Android, iOS et web) pour piloter un réseau de boutiques
 | --- | --- | --- |
 | Propriétaire | `/owner` | Tableau de bord (chiffre d'affaires, pièces, dépenses, bénéfice réel), stock de toutes les boutiques, prix unique, commandes, demandes à valider, utilisateurs, autorisations du gérant, salaires et charges fixes |
 | Vendeur | `/seller` | Caisse avec catalogue, disponibilité dans les autres boutiques, paiement (espèces, Mobile Money, dette), dépenses, produits demandés, commandes clients, retours et échanges, fermeture de caisse |
-| Gérant | `/stock` | Stock de sa boutique, entrées, transferts, pièces abîmées, dépenses, et les fonctions que le propriétaire lui a ouvertes (validées par le propriétaire) |
+| Gérant | `/stock` | Stock de ses boutiques, corrections de quantité et photos, entrées, transferts, pièces abîmées, dépenses, et les fonctions que le propriétaire lui a ouvertes (validées par le propriétaire) |
 | Magasinier | `/stock` | Stock de sa boutique, entrées, transferts, pièces abîmées, dépenses |
 
 ## Structure
@@ -184,9 +184,37 @@ documents en attente (les déclencheurs ne voient que les nouvelles écritures).
 
 ## Première connexion et présences
 
+**Boutiques.** À créer en premier, dans Plus › Boutiques ou depuis le formulaire « Ajouter un utilisateur ».
+
 **Première connexion.** Le propriétaire crée le compte sans mot de passe. Un code à 6 chiffres s'affiche une seule fois
 (7 jours, 5 essais) ; il le transmet de vive voix, par copie ou par WhatsApp. La personne touche « Première connexion »,
 choisit son mot de passe et complète son profil. Nouveau code : Utilisateurs › ⋯. Aucun e-mail ni SMS n'est envoyé.
+Le message à transmettre contient un lien qui remplit l'e-mail (`/#/activate?email=…`), jamais le code.
+
+**« Connexion refusée ».** Le message est le même dans tous les cas, pour ne pas révéler les adresses enregistrées. La
+raison est dans les journaux d'`activateAccount` : `unknown_email` (faute de frappe : Utilisateurs › ⋯ › Corriger
+l'e-mail), `no_code`, `wrong_code`, `too_many`, `expired`, `disabled`. Les codes du mode test sont fictifs.
+
+```bash
+gcloud logging read 'resource.labels.service_name="activateaccount" AND jsonPayload.reason:*' \
+  --project gestion-boutiques-cd --freshness=7d --format='value(timestamp,jsonPayload.reason)'
+```
+
+**Gérant de plusieurs boutiques.** Utilisateurs › ⋯ › Boutiques du gérant (`setManagerShops`). Il agit dans une boutique
+à la fois, choisie en haut de son accueil. `shopId` est la principale (ses absences y sont comptées), `shopIds` toutes ses
+boutiques, `viewShopId` celle qui est ouverte. La règle est écrite trois fois, à changer ensemble : `activeShop` dans
+`functions/src/stock.ts` et `lib/models/models.dart`, `myShop` dans `firestore.rules`.
+
+**Corriger une quantité ou une photo.** Dans la fiche du produit : propriétaire (toutes les boutiques) et gérant (boutique
+ouverte). `adjustStock` applique tout de suite, avec un motif, sans changer le coût moyen ; internet est nécessaire.
+
+**Réductions.** Le vendeur touche une ligne du panier pour baisser son prix, puis donne un motif au paiement. La vente
+n'attend pas. Le serveur compare au prix catalogue : un prix plus bas non signalé est montré aussi. Le propriétaire voit
+tout dans « Réductions et corrections ». Calcul en deux langages : `saleDiscount` dans `functions/src/stock.ts` et
+`lib/core/discount.dart`.
+
+**Supprimer un compte.** Super admin seulement, dans Utilisateurs › ⋯ (`deleteUser`). C'est définitif ; ventes,
+dépenses et présences restent. Pour bloquer quelqu'un temporairement, le suspendre.
 
 **Mise en service**, dans Présences › Horaires et emplacements :
 
@@ -224,12 +252,12 @@ Les fonctions serveur sont compilées et testées. Le code Flutter n'a pas pu ê
 
 | Collection | Contenu | Écrit par |
 | --- | --- | --- |
-| `users` | profil, rôle, boutique, autorisations du gérant | Functions (création, suspension), propriétaire (autorisations) |
+| `users` | profil, rôle, boutiques, autorisations du gérant | Functions ; boutique ouverte par le gérant |
 | `shops`, `settings/app`, `settings/catalog` | boutiques, taux du dollar, engins, marques, catégories | propriétaire |
 | `products` | catalogue, prix unique, coût moyen, quantité totale | propriétaire ; coût et quantité par Functions |
 | `stock` (`<boutique>_<produit>`) | quantité par boutique | Functions uniquement |
-| `movements` | historique de chaque mouvement de stock | Functions uniquement |
-| `sales` | ventes, retours et échanges (lignes négatives pour les pièces rendues) | vendeur ; retours et échanges par Functions |
+| `movements` | historique de chaque mouvement de stock, corrections comprises (avant, après, motif) | Functions uniquement |
+| `sales` | ventes (prix payé, prix catalogue, réduction et motif), retours et échanges (lignes négatives pour les pièces rendues) | vendeur ; retours et échanges par Functions |
 | `expenses`, `fixedCharges` | dépenses, salaires, loyers | tous (caisse) ; propriétaire |
 | `requests` | demandes à valider | vendeur, gérant ; décision par Functions |
 | `stockEntries`, `transfers`, `damages` | mouvements déclarés par le magasin | gérant, magasinier |

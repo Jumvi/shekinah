@@ -173,11 +173,15 @@ class _ReturnExchangeScreenState extends ConsumerState<ReturnExchangeScreen> {
   int returnedQty = 1;
   int givenQty = 1;
   final _receipt = TextEditingController();
+
+  /// Prix payé par pièce : plus bas que le catalogue si la vente avait une réduction.
+  final _paid = TextEditingController();
   final _reason = TextEditingController();
 
   @override
   void dispose() {
     _receipt.dispose();
+    _paid.dispose();
     _reason.dispose();
     super.dispose();
   }
@@ -208,8 +212,9 @@ class _ReturnExchangeScreenState extends ConsumerState<ReturnExchangeScreen> {
   @override
   Widget build(BuildContext context) {
     final me = ref.watch(meProvider);
-    final ready = returned != null && (!exchange || given != null) && _reason.text.trim().isNotEmpty;
-    final diff = exchange && returned != null && given != null ? given!.price * givenQty - returned!.price * returnedQty : 0.0;
+    final paid = parseAmount(_paid.text) ?? 0;
+    final ready = returned != null && paid > 0 && (!exchange || given != null) && _reason.text.trim().isNotEmpty;
+    final diff = exchange && returned != null && given != null ? given!.price * givenQty - paid * returnedQty : 0.0;
 
     return Scaffold(
       appBar: appBar('Retour ou échange', subtitle: 'Validé par le propriétaire'),
@@ -221,8 +226,21 @@ class _ReturnExchangeScreenState extends ConsumerState<ReturnExchangeScreen> {
           onSelected: (e) => setState(() => exchange = e),
         ),
         TextField(controller: _receipt, decoration: const InputDecoration(labelText: 'Reçu ou vente concernée')),
-        _productField('Pièce rendue par le client', returned, (p) => setState(() => returned = p), returnedQty,
-            (q) => setState(() => returnedQty = q)),
+        _productField('Pièce rendue par le client', returned, (p) => setState(() {
+              returned = p;
+              _paid.text = amountInput(p.price);
+            }), returnedQty, (q) => setState(() => returnedQty = q)),
+        if (returned != null)
+          TextField(
+            controller: _paid,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(
+              labelText: 'Prix payé par pièce',
+              suffixText: 'USD',
+              helperText: 'Si le client avait eu une réduction, saisissez le prix réduit.',
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
         if (exchange)
           _productField('Pièce donnée en échange', given, (p) => setState(() => given = p), givenQty,
               (q) => setState(() => givenQty = q)),
@@ -244,13 +262,13 @@ class _ReturnExchangeScreenState extends ConsumerState<ReturnExchangeScreen> {
                   final r = returned!;
                   final summary = exchange
                       ? '${r.name} contre ${given!.name}'
-                      : '${r.name} × $returnedQty · ${usd(r.price * returnedQty)}';
+                      : '${r.name} × $returnedQty · ${usd(paid * returnedQty)}';
                   final payload = exchange
                       ? {
                           'inProductId': r.id,
                           'inName': r.name,
                           'inQty': returnedQty,
-                          'inPrice': r.price,
+                          'inPrice': paid,
                           'outProductId': given!.id,
                           'outName': given!.name,
                           'outQty': givenQty,
@@ -262,7 +280,7 @@ class _ReturnExchangeScreenState extends ConsumerState<ReturnExchangeScreen> {
                           'productId': r.id,
                           'productName': r.name,
                           'qty': returnedQty,
-                          'unitPrice': r.price,
+                          'unitPrice': paid,
                           'receipt': _receipt.text.trim(),
                           'reason': _reason.text.trim(),
                         };

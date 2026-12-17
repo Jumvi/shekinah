@@ -13,8 +13,10 @@ import '../features/auth/login_screen.dart';
 import '../features/common/expense_screens.dart';
 import '../features/owner/admin_screens.dart';
 import '../features/owner/dashboard_screen.dart';
+import '../features/owner/notices_screen.dart';
 import '../features/owner/requests_screen.dart';
 import '../features/owner/order_screens.dart';
+import '../features/owner/shops_screen.dart';
 import '../features/owner/stock_screens.dart';
 import '../features/profile/profile_screen.dart';
 import '../features/seller/pos_screens.dart';
@@ -40,7 +42,10 @@ final routerProvider = Provider<GoRouter>((ref) {
     redirect: (context, state) {
       final profile = ref.read(currentProfileProvider);
       final loc = state.matchedLocation;
-      if (profile.isLoading && !profile.hasValue) return loc == '/splash' ? null : '/splash';
+      if (profile.isLoading && !profile.hasValue) {
+        // Le lien de première connexion garde son e-mail pendant le chargement.
+        return loc == '/splash' || loc == '/activate' ? null : '/splash';
+      }
       final me = profile.valueOrNull;
       if (me == null || !me.active) return loc == '/login' || loc == '/activate' ? null : '/login';
       final home = homeFor(me.role);
@@ -53,13 +58,14 @@ final routerProvider = Provider<GoRouter>((ref) {
     routes: [
       GoRoute(path: '/splash', builder: (_, __) => const SplashScreen()),
       GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
-      GoRoute(path: '/activate', builder: (_, __) => const ActivateScreen()),
+      GoRoute(path: '/activate', builder: (_, s) => ActivateScreen(email: s.uri.queryParameters['email'] ?? '')),
       ShellRoute(
         builder: (context, state, child) => AdaptiveShell(location: state.uri.path, child: child),
         routes: [
           GoRoute(path: '/admin', builder: (_, __) => const AdminHomeScreen(), routes: [
             GoRoute(path: 'users', builder: (_, __) => const AdminUsersScreen()),
             GoRoute(path: 'users/new', builder: (_, __) => const UserFormScreen()),
+            GoRoute(path: 'shops', builder: (_, __) => const ShopsScreen()),
             GoRoute(path: 'access', builder: (_, __) => const AdminAccessScreen()),
           ]),
           GoRoute(path: '/owner', builder: (_, __) => const DashboardScreen(), routes: [
@@ -75,9 +81,11 @@ final routerProvider = Provider<GoRouter>((ref) {
               builder: (_, s) => ProductDetailScreen(productId: s.pathParameters['id']!),
             ),
             GoRoute(path: 'requests', builder: (_, __) => const RequestsScreen()),
+            GoRoute(path: 'notices', builder: (_, __) => const NoticesScreen()),
             GoRoute(path: 'more', builder: (_, __) => const MoreScreen()),
             GoRoute(path: 'users', builder: (_, __) => const UsersScreen()),
             GoRoute(path: 'users/new', builder: (_, __) => const UserFormScreen()),
+            GoRoute(path: 'shops', builder: (_, __) => const ShopsScreen()),
             GoRoute(path: 'permissions', builder: (_, __) => const PermissionsScreen()),
             GoRoute(path: 'charges', builder: (_, __) => const FixedChargesScreen()),
             GoRoute(path: 'attendance', builder: (_, __) => const TeamAttendanceScreen()),
@@ -102,6 +110,10 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(path: 'requests', builder: (_, __) => const MyRequestsScreen()),
           ]),
           GoRoute(path: '/stock', builder: (_, __) => const StockHomeScreen(), routes: [
+            GoRoute(
+              path: 'product/:id',
+              builder: (_, s) => ProductDetailScreen(productId: s.pathParameters['id']!),
+            ),
             GoRoute(path: 'entry', builder: (_, __) => const StockEntryScreen()),
             GoRoute(path: 'transfer', builder: (_, __) => const TransferScreen()),
             GoRoute(path: 'attendance', builder: (_, __) => const MyAttendanceScreen()),

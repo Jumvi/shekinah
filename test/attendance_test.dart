@@ -94,6 +94,21 @@ void main() {
     expect(fixed.corrections.last.reason, 'Malade');
   });
 
+  test('mode test : le nouveau code remplace l’ancien', () async {
+    final r = DemoRepository();
+    await r.setPunchCode('7305');
+    Future<bool?> send(String code) async => (await r
+            .punchResult(r.declarePunch(
+                Punch(uid: demoUserId, shopId: 'kananga', type: PunchType.arrival, at: DateTime.now(), signature: '',
+                    tabletId: 'demo', code: code),
+                by: demoUserId))
+            .first)
+        .accepted;
+    expect(await send(demoPunchCode), isFalse);
+    expect(await send('7305'), isTrue);
+    expect((await r.tabletTeam('demo', 'demo')).any((m) => m.uid == demoUserId), isTrue);
+  });
+
   test('mode test : les données montrent des absences, des retards et des points à vérifier', () async {
     final now = DateTime(2026, 12, 15, 14);
     final r = DemoRepository(now: now);
@@ -133,6 +148,9 @@ void main() {
 
       await open(Role.seller, '/seller/attendance', 'Pointer mon arrivée');
       await tester.tap(find.text('Pointer mon arrivée'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.textContaining('Arrivée enregistrée'), findsNothing); // rien avant le scan et l'empreinte
+      await tester.tap(find.text('Simuler le scan et l’empreinte'));
       for (var i = 0; i < 4; i++) {
         // La réponse passe par un flux qui se ferme hors de l'horloge simulée.
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));

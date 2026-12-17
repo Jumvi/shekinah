@@ -304,7 +304,7 @@ class _PunchDialogState extends ConsumerState<_PunchDialog> {
             decoration: InputDecoration(
               labelText: 'Code personnel',
               counterText: '',
-              helperText: ref.watch(isDemoProvider) ? 'Mode test : 4821' : null,
+              helperText: ref.watch(isDemoProvider) ? 'Mode test : 4821, ou celui choisi dans « Mon profil »' : null,
             ),
             onChanged: (_) => setState(() {}),
             onSubmitted: (_) => _submit(),

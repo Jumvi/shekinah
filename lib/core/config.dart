@@ -14,6 +14,9 @@ const useEmulators = bool.fromEnvironment('USE_EMULATORS');
 const _serverUrl = String.fromEnvironment('SERVER_URL');
 const serverUrl = useEmulators ? '' : _serverUrl;
 
+/// Adresse du site donnée aux boutiques, pour les liens envoyés depuis l'application Android.
+const siteUrl = 'https://shekinah-boutiques.web.app';
+
 /// Taille maximale d'une photo de produit ; la même limite est dans firestore.rules.
 const maxPhotoBytes = 700 * 1024;
 

@@ -1,0 +1,109 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../app/theme.dart';
+import '../../core/format.dart';
+import '../../core/responsive.dart';
+import '../../core/widgets.dart';
+import '../../data/providers.dart';
+import '../../models/models.dart';
+
+/// Ce que l'équipe a fait sans attendre le propriétaire : prix réduits et quantités corrigées.
+class NoticesScreen extends ConsumerStatefulWidget {
+  const NoticesScreen({super.key});
+
+  @override
+  ConsumerState<NoticesScreen> createState() => _NoticesScreenState();
+}
+
+class _NoticesScreenState extends ConsumerState<NoticesScreen> {
+  bool corrections = false;
+
+  /// Dernière visite avant celle-ci : ce qui est arrivé depuis reste marqué « Nouveau ».
+  late final DateTime? lastVisit;
+
+  @override
+  void initState() {
+    super.initState();
+    final me = ref.read(meProvider);
+    lastVisit = me.noticesSeenAt;
+    // Sans attendre : hors ligne, l'écriture part au retour du réseau.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ref.read(repositoryProvider).markNoticesSeen(me.id).catchError((Object _) {});
+    });
+  }
+
+  bool _isNew(DateTime? d) => d != null && (lastVisit == null || d.isAfter(lastVisit!));
+
+  Widget _header(String title, DateTime? date) => Row(children: [
+        Expanded(child: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700))),
+        if (_isNew(date)) const Tag('Nouveau', tone: Tone.info),
+      ]);
+
+  @override
+  Widget build(BuildContext context) {
+    final names = ref.watch(shopNamesProvider);
+
+    Widget sale(Sale s) => AppCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            _header('Réduction de ${usd(s.discountTotal)}', s.createdAt),
+            Text('${names[s.shopId] ?? ''} · ${s.sellerName} · ${dayTime(s.createdAt)}',
+                style: const TextStyle(color: AppColors.muted, fontSize: 12)),
+            const SizedBox(height: 8),
+            for (final l in s.lines.where((l) => l.discount > 0)) ...[
+              ValueRow('${l.name} × ${l.qty}', '${usd(l.listPrice!)} → ${usd(l.unitPrice)}'),
+              if (l.unitCost != null && l.unitPrice < l.unitCost!)
+                Text('Vendu sous le coût de revient (${usd(l.unitCost!)})',
+                    style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600)),
+            ],
+            const Divider(),
+            ValueRow('Total payé', usd(s.total), bold: true),
+            if (s.discountUndeclared)
+              const InfoNote(
+                text: 'Prix sous le catalogue, non signalé par le vendeur. Le prix a aussi pu changer juste avant la vente.',
+                tone: Tone.danger,
+              )
+            else
+              Text('Motif : ${s.discountReason}'),
+            if (s.status == 'pending_debt') const Text('Dette en attente de votre décision.'),
+            if (s.status == 'rejected') const Text('Dette rejetée : vente non appliquée.'),
+          ]),
+        );
+
+    Widget correction(Movement m) => AppCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            _header(m.productName, m.createdAt),
+            Text('${names[m.shopId] ?? ''} · ${m.userName} · ${dayTime(m.createdAt)}',
+                style: const TextStyle(color: AppColors.muted, fontSize: 12)),
+            const SizedBox(height: 8),
+            ValueRow('Quantité', '${m.before} → ${m.after} (${m.qty > 0 ? '+' : '−'}${m.qty.abs()})',
+                bold: true, valueColor: m.qty > 0 ? AppColors.success : AppColors.danger),
+            Text('Motif : ${m.reason}'),
+          ]),
+        );
+
+    Widget list<T>(AsyncValue<List<T>> value, Widget Function(T) card, String empty) => AsyncView(
+          value: value,
+          builder: (items) => PageBody(children: [
+            ChoiceRow<bool>(
+              options: const [false, true],
+              selected: corrections,
+              label: (c) => c ? 'Corrections de stock' : 'Réductions',
+              onSelected: (c) => setState(() => corrections = c),
+            ),
+            if (items.isEmpty) EmptyState(empty),
+            if (context.isPhone)
+              ...items.map(card)
+            else
+              AdaptiveGrid(minItemWidth: 340, maxColumns: 2, children: [...items.map(card)]),
+          ]),
+        );
+
+    return Scaffold(
+      appBar: appBar('Réductions et corrections', subtitle: 'Les 100 dernières de chaque sorte'),
+      body: corrections
+          ? list(ref.watch(stockCorrectionsProvider), correction, 'Aucune correction de stock.')
+          : list(ref.watch(discountedSalesProvider), sale, 'Aucune réduction.'),
+    );
+  }
+}

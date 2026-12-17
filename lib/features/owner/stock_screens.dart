@@ -4,7 +4,6 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../app/theme.dart';
-import '../../core/config.dart';
 import '../../core/data_table_card.dart';
 import '../../core/format.dart';
 import '../../core/order_profit.dart';
@@ -13,6 +12,7 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import '../stock/stock_screens.dart' show proposePrice;
 
 // ---------------------------------------------------------------------------
 // Liste du stock (toutes boutiques)
@@ -230,8 +230,15 @@ class ProductDetailScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final product = ref.watch(productProvider(productId));
     final stock = ref.watch(stockForProductProvider(productId)).valueOrNull ?? const <StockLevel>[];
-    final moves = ref.watch(movementsProvider(productId)).valueOrNull ?? const <Movement>[];
+    final me = ref.watch(meProvider);
+    final moves =
+        ref.watch(movementsProvider((productId: productId, shopId: me.isOwner ? null : me.shopId))).valueOrNull ??
+            const <Movement>[];
     final names = ref.watch(shopNamesProvider);
+    final shops = ref.watch(shopsProvider).valueOrNull ?? const <Shop>[];
+    final qtyByShop = {for (final l in stock) l.shopId: l.qty};
+    // Le magasinier consulte ; le gérant corrige la boutique qu'il a ouverte.
+    final canEdit = me.isOwner || me.role == Role.manager;
 
     return Scaffold(
       appBar: appBar('Fiche produit', subtitle: product.valueOrNull?.name),
@@ -245,6 +252,15 @@ class ProductDetailScreen extends ConsumerWidget {
                 borderRadius: BorderRadius.circular(12),
                 child: AspectRatio(aspectRatio: 16 / 9, child: ProductPhoto(p.photoUrl!)),
               ),
+            if (canEdit)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => _changePhoto(context, ref, p),
+                  icon: const Icon(Icons.photo_camera_outlined),
+                  label: Text(p.photoUrl == null ? 'Ajouter une photo' : 'Changer la photo'),
+                ),
+              ),
             const SizedBox(height: 12),
             AppCard(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -257,11 +273,16 @@ class ProductDetailScreen extends ConsumerWidget {
             AppCard(
               child: Column(children: [
                 ValueRow('Prix de vente (toutes boutiques)', usd(p.price), bold: true),
-                ValueRow('Coût de revient', usd(p.avgCost)),
-                ValueRow('Marge par pièce', '${usd(p.margin)} (${percent(p.marginRate)})',
-                    valueColor: p.margin >= 0 ? AppColors.success : AppColors.danger),
-                const SizedBox(height: 8),
-                OutlinedButton(onPressed: () => showSetPriceDialog(context, ref, p), child: const Text('Modifier le prix')),
+                if (me.isOwner) ...[
+                  ValueRow('Coût de revient', usd(p.avgCost)),
+                  ValueRow('Marge par pièce', '${usd(p.margin)} (${percent(p.marginRate)})',
+                      valueColor: p.margin >= 0 ? AppColors.success : AppColors.danger),
+                  const SizedBox(height: 8),
+                  OutlinedButton(onPressed: () => showSetPriceDialog(context, ref, p), child: const Text('Modifier le prix')),
+                ] else if (me.can(ManagerPermission.setPrice)) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton(onPressed: () => proposePrice(context, ref, me, p), child: const Text('Proposer un prix')),
+                ],
               ]),
             ),
           ]);
@@ -271,7 +292,23 @@ class ProductDetailScreen extends ConsumerWidget {
             const SizedBox(height: 8),
             AppCard(
               child: Column(children: [
-                for (final l in stock) ValueRow(names[l.shopId] ?? l.shopId, '${l.qty}', valueColor: _qtyColor(l.qty)),
+                for (final s in shops)
+                  Row(children: [
+                    Expanded(
+                      child: ValueRow(s.name, '${qtyByShop[s.id] ?? 0}', valueColor: _qtyColor(qtyByShop[s.id] ?? 0)),
+                    ),
+                    if (canEdit && (me.isOwner || s.id == me.shopId))
+                      IconButton(
+                        tooltip: 'Corriger la quantité de ${s.name}',
+                        icon: const Icon(Icons.edit_outlined),
+                        onPressed: () => showDialog<void>(
+                          context: context,
+                          builder: (_) => _AdjustStockDialog(product: p, shop: s, current: qtyByShop[s.id] ?? 0),
+                        ),
+                      )
+                    else if (canEdit)
+                      const SizedBox(width: 48),
+                  ]),
                 const Divider(),
                 ValueRow('Total', '$total', bold: true),
               ]),
@@ -299,6 +336,106 @@ class ProductDetailScreen extends ConsumerWidget {
           ]);
         },
       ),
+    );
+  }
+}
+
+Future<void> _changePhoto(BuildContext context, WidgetRef ref, Product p) async {
+  final picked = await pickProductPhoto(context);
+  if (picked == null || !context.mounted) return;
+  final bytes = await picked.readAsBytes();
+  if (!context.mounted) return;
+  await runAction(context, () => ref.read(repositoryProvider).setProductPhoto(p, bytes), success: 'Photo enregistrée.');
+}
+
+/// Quantité comptée en boutique : appliquée tout de suite, avec un motif que le propriétaire verra.
+class _AdjustStockDialog extends ConsumerStatefulWidget {
+  const _AdjustStockDialog({required this.product, required this.shop, required this.current});
+
+  final Product product;
+  final Shop shop;
+
+  /// Quantité affichée à l'ouverture : le serveur refuse si elle a changé depuis.
+  final int current;
+
+  @override
+  ConsumerState<_AdjustStockDialog> createState() => _AdjustStockDialogState();
+}
+
+class _AdjustStockDialogState extends ConsumerState<_AdjustStockDialog> {
+  final _qty = TextEditingController();
+  final _reason = TextEditingController();
+  bool busy = false;
+
+  @override
+  void dispose() {
+    _qty.dispose();
+    _reason.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final qty = int.tryParse(_qty.text.trim());
+    final delta = qty == null ? 0 : qty - widget.current;
+    final ready = !busy && qty != null && qty >= 0 && delta != 0 && _reason.text.trim().isNotEmpty;
+    return AlertDialog(
+      title: const Text('Corriger la quantité'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('${widget.product.name} · ${widget.shop.name}', style: const TextStyle(fontWeight: FontWeight.w600)),
+            ValueRow('Quantité actuelle', '${widget.current}'),
+            TextField(
+              controller: _qty,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: 'Quantité comptée',
+                helperText: delta == 0 ? null : 'Écart : ${delta > 0 ? '+' : '−'}${delta.abs()}',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _reason,
+              decoration: const InputDecoration(labelText: 'Motif (obligatoire)', hintText: 'Inventaire, erreur de saisie…'),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 12),
+            InfoNote(
+              text: ref.watch(meProvider).isOwner
+                  ? 'Le stock change tout de suite. Pour une livraison, utilisez une entrée de stock : elle met à jour le coût.'
+                  : 'Le stock change tout de suite et le propriétaire est informé. Pour une livraison, utilisez « Entrée ».',
+            ),
+          ]),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
+        TextButton(
+          onPressed: !ready
+              ? null
+              : () async {
+                  setState(() => busy = true);
+                  await runAction(
+                    context,
+                    () => ref.read(repositoryProvider).adjustStock(
+                          shopId: widget.shop.id,
+                          productId: widget.product.id,
+                          expectedQty: widget.current,
+                          newQty: qty,
+                          reason: _reason.text.trim(),
+                        ),
+                    success: 'Quantité corrigée.',
+                  );
+                  // En cas de refus aussi : la fiche affiche la quantité à jour, à partir de laquelle recommencer.
+                  if (context.mounted) Navigator.pop(context);
+                },
+          child: Text(busy ? 'Enregistrement…' : 'Enregistrer'),
+        ),
+      ],
     );
   }
 }
@@ -555,16 +692,8 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
                     ? 'Changer la photo'
                     : 'Ajouter une photo'),
             onPressed: () async {
-              final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 800, maxHeight: 800, imageQuality: 75);
-              if (picked == null) return;
-              final tooBig = await picked.length() > maxPhotoBytes;
-              if (!context.mounted) return;
-              if (tooBig) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                    content: Text('Photo trop lourde. Choisissez-en une autre.'), backgroundColor: AppColors.danger));
-                return;
-              }
-              setState(() => photo = picked);
+              final picked = await pickProductPhoto(context);
+              if (picked != null && mounted) setState(() => photo = picked);
             },
           ),
           if (engine == null || brand == null || category == null)

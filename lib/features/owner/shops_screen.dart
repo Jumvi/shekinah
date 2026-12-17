@@ -1,0 +1,141 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../app/theme.dart';
+import '../../core/responsive.dart';
+import '../../core/widgets.dart';
+import '../../data/providers.dart';
+import '../../models/models.dart';
+
+/// Propriétaire et super admin : créer et renommer les boutiques.
+class ShopsScreen extends ConsumerWidget {
+  const ShopsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Scaffold(
+      appBar: appBar('Boutiques', actions: [
+        Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
+            onPressed: () => showShopDialog(context),
+            icon: const Icon(Icons.add_business_outlined),
+            label: const Text('Ajouter'),
+          ),
+        ),
+      ]),
+      body: AsyncView(
+        value: ref.watch(shopsProvider),
+        builder: (shops) => PageBody(maxWidth: 760, children: [
+          if (shops.isEmpty)
+            const EmptyState('Aucune boutique. Ajoutez la première : il en faut une pour créer un vendeur, un magasinier ou un gérant.')
+          else
+            Card(
+              child: Column(children: [
+                for (final s in shops) ...[
+                  if (s != shops.first) const Divider(),
+                  ListTile(
+                    leading: const Icon(Icons.storefront_outlined, color: AppColors.navy),
+                    title: Text(s.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: s.city.isEmpty ? null : Text(s.city),
+                    trailing: const Icon(Icons.edit_outlined),
+                    onTap: () => showShopDialog(context, shop: s),
+                  ),
+                ],
+              ]),
+            ),
+          const InfoNote(
+            text: 'L’emplacement, l’horaire et la tablette de pointage se règlent ensuite, côté propriétaire, '
+                'dans Présences › Horaires et emplacements.',
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Crée une boutique, ou modifie [shop]. Rend son identifiant, ou null si l'on annule.
+Future<String?> showShopDialog(BuildContext context, {Shop? shop}) =>
+    showDialog<String>(context: context, builder: (_) => _ShopDialog(shop));
+
+class _ShopDialog extends ConsumerStatefulWidget {
+  const _ShopDialog(this.shop);
+  final Shop? shop;
+
+  @override
+  ConsumerState<_ShopDialog> createState() => _ShopDialogState();
+}
+
+class _ShopDialogState extends ConsumerState<_ShopDialog> {
+  final _form = GlobalKey<FormState>();
+  late final _name = TextEditingController(text: widget.shop?.name ?? '');
+  late final _city = TextEditingController(text: widget.shop?.city ?? '');
+  bool busy = false;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _city.dispose();
+    super.dispose();
+  }
+
+  String? _checkName(String? value) {
+    final name = (value ?? '').trim().toLowerCase();
+    if (name.isEmpty) return 'Obligatoire';
+    final shops = ref.read(shopsProvider).valueOrNull ?? const <Shop>[];
+    return shops.any((s) => s.id != widget.shop?.id && s.name.trim().toLowerCase() == name)
+        ? 'Une boutique porte déjà ce nom'
+        : null;
+  }
+
+  Future<void> _save() async {
+    if (busy || !_form.currentState!.validate()) return;
+    setState(() => busy = true);
+    String? id;
+    await runAction(
+      context,
+      () async => id = await ref
+          .read(repositoryProvider)
+          .saveShop(id: widget.shop?.id, name: _name.text.trim(), city: _city.text.trim()),
+      success: widget.shop == null ? 'Boutique créée.' : 'Boutique modifiée.',
+    );
+    if (!mounted) return;
+    if (id != null) return Navigator.pop(context, id);
+    setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.shop == null ? 'Nouvelle boutique' : 'Modifier la boutique'),
+      scrollable: true,
+      content: SizedBox(
+        width: 380,
+        child: Form(
+          key: _form,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextFormField(
+              controller: _name,
+              autofocus: true,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(labelText: 'Nom de la boutique'),
+              validator: _checkName,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _city,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(labelText: 'Ville'),
+              onFieldSubmitted: (_) => _save(),
+            ),
+          ]),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
+        TextButton(onPressed: busy ? null : _save, child: const Text('Enregistrer')),
+      ],
+    );
+  }
+}

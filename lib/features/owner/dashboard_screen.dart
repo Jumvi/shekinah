@@ -184,6 +184,7 @@ class _WatchList extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final pending = ref.watch(pendingRequestsProvider).valueOrNull?.length ?? 0;
     final alerts = ref.watch(stockAlertsProvider).valueOrNull?.length ?? 0;
+    final notices = ref.watch(newNoticesProvider);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       const SectionTitle('À surveiller'),
       const SizedBox(height: 8),
@@ -191,6 +192,9 @@ class _WatchList extends ConsumerWidget {
         child: Column(children: [
           ValueRow('Demandes à valider', '$pending',
               valueColor: pending > 0 ? AppColors.danger : AppColors.muted, onTap: () => context.go('/owner/requests')),
+          const Divider(),
+          ValueRow('Nouvelles réductions et corrections', '$notices',
+              valueColor: notices > 0 ? AppColors.warning : AppColors.muted, onTap: () => context.push('/owner/notices')),
           const Divider(),
           ValueRow('Produits en rupture ou presque', '$alerts',
               valueColor: alerts > 0 ? AppColors.warning : AppColors.muted, onTap: () => context.push('/owner/stock/alerts')),

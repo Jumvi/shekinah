@@ -11,7 +11,10 @@ import '../../data/providers.dart';
 /// Première connexion : l'e-mail et le code à 6 chiffres donnés par le propriétaire permettent de
 /// choisir un mot de passe. La personne complète ensuite son profil.
 class ActivateScreen extends ConsumerStatefulWidget {
-  const ActivateScreen({super.key});
+  const ActivateScreen({super.key, this.email = ''});
+
+  /// E-mail du lien reçu, déjà rempli.
+  final String email;
 
   @override
   ConsumerState<ActivateScreen> createState() => _ActivateScreenState();
@@ -19,7 +22,7 @@ class ActivateScreen extends ConsumerStatefulWidget {
 
 class _ActivateScreenState extends ConsumerState<ActivateScreen> {
   final _form = GlobalKey<FormState>();
-  final _email = TextEditingController();
+  late final _email = TextEditingController(text: widget.email);
   final _code = TextEditingController();
   final _password = TextEditingController();
   final _confirm = TextEditingController();
@@ -77,7 +80,7 @@ class _ActivateScreenState extends ConsumerState<ActivateScreen> {
                   controller: _email,
                   keyboardType: TextInputType.emailAddress,
                   autofillHints: const [AutofillHints.email],
-                  decoration: const InputDecoration(labelText: 'E-mail'),
+                  decoration: const InputDecoration(labelText: 'E-mail', helperText: 'Celui que vous avez donné au propriétaire'),
                   validator: (v) => (v ?? '').contains('@') ? null : 'E-mail invalide',
                 ),
                 const SizedBox(height: 12),

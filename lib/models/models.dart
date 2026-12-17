@@ -63,6 +63,13 @@ class ManagerPermission {
       };
 }
 
+/// Boutique ouverte : celle choisie si elle est toujours attribuée au gérant, sinon la principale.
+/// Même règle que activeShop() dans functions/src/stock.ts et myShop() dans firestore.rules.
+String? activeShop({required Role realRole, String? shopId, List<String> shopIds = const [], String? viewShopId}) {
+  if (realRole == Role.admin) return viewShopId;
+  return realRole == Role.manager && shopIds.contains(viewShopId) ? viewShopId : shopId;
+}
+
 class UserProfile {
   const UserProfile({
     required this.id,
@@ -75,6 +82,8 @@ class UserProfile {
     required this.permissions,
     Role? realRole,
     this.homeShopId,
+    List<String>? shopIds,
+    this.noticesSeenAt,
     this.lastName = '',
     this.middleName = '',
     this.firstName = '',
@@ -83,7 +92,8 @@ class UserProfile {
     this.hasPunchCode = false,
     this.phoneLinked = false,
     this.createdAt,
-  }) : realRole = realRole ?? role;
+  })  : realRole = realRole ?? role,
+        _shopIds = shopIds;
 
   final String id;
   final String name;
@@ -103,6 +113,15 @@ class UserProfile {
 
   /// Boutique enregistrée sur le compte (hors vue de l'admin).
   final String? homeShopId;
+
+  final List<String>? _shopIds;
+
+  /// Toutes les boutiques du compte, la principale en premier : un gérant peut en avoir plusieurs.
+  List<String> get shopIds =>
+      realRole == Role.manager && (_shopIds?.isNotEmpty ?? false) ? _shopIds! : [if (homeShopId != null) homeShopId!];
+
+  /// Dernière ouverture de « Réductions et corrections ».
+  final DateTime? noticesSeenAt;
 
   final String lastName;
 
@@ -147,7 +166,14 @@ class UserProfile {
       phone: _str(m['phone']),
       role: viewRole,
       realRole: realRole,
-      shopId: admin ? m['viewShopId'] as String? : m['shopId'] as String?,
+      shopId: activeShop(
+        realRole: realRole,
+        shopId: m['shopId'] as String?,
+        shopIds: _strings(m['shopIds']),
+        viewShopId: m['viewShopId'] as String?,
+      ),
+      shopIds: _strings(m['shopIds']),
+      noticesSeenAt: _date(m['noticesSeenAt']),
       homeShopId: m['shopId'] as String?,
       active: m['active'] == true,
       permissions: _strings(m['permissions']),
@@ -313,12 +339,32 @@ class StockLevel {
 }
 
 class Movement {
-  const Movement({required this.id, required this.type, required this.shopId, required this.qty, required this.createdAt});
+  const Movement({
+    required this.id,
+    required this.type,
+    required this.shopId,
+    required this.qty,
+    required this.createdAt,
+    this.productId = '',
+    this.productName = '',
+    this.before,
+    this.after,
+    this.reason = '',
+    this.userName = '',
+  });
   final String id;
   final String type;
   final String shopId;
   final int qty;
   final DateTime? createdAt;
+  final String productId;
+
+  /// Renseignés pour une correction de stock.
+  final String productName;
+  final int? before;
+  final int? after;
+  final String reason;
+  final String userName;
 
   String get label => switch (type) {
         'sale' => 'Vente',
@@ -328,6 +374,7 @@ class Movement {
         'damaged' => 'Pièce abîmée',
         'transfer_out' => 'Transfert envoyé',
         'transfer_in' => 'Transfert reçu',
+        'adjustment' => 'Correction',
         _ => type,
       };
 
@@ -339,6 +386,12 @@ class Movement {
       shopId: _str(m['shopId']),
       qty: _int(m['qty']),
       createdAt: _date(m['createdAt']),
+      productId: _str(m['productId']),
+      productName: _str(m['productName']),
+      before: (m['before'] as num?)?.round(),
+      after: (m['after'] as num?)?.round(),
+      reason: _str(m['reason']),
+      userName: _str(m['userName']),
     );
   }
 }
@@ -616,18 +669,57 @@ String paymentModeLabel(PaymentMode m) => switch (m) {
     };
 
 class SaleLine {
-  const SaleLine({required this.productId, required this.name, required this.qty, required this.unitPrice});
+  const SaleLine({
+    required this.productId,
+    required this.name,
+    required this.qty,
+    required this.unitPrice,
+    this.listPrice,
+    this.unitCost,
+  });
   final String productId;
   final String name;
   final int qty;
+
+  /// Prix payé.
   final double unitPrice;
+
+  /// Prix catalogue au moment de la vente ; absent des ventes d'avant les réductions.
+  final double? listPrice;
+
+  /// Coût de revient, ajouté par le serveur.
+  final double? unitCost;
 
   double get total => qty * unitPrice;
 
-  Map<String, dynamic> toMap() => {'productId': productId, 'name': name, 'qty': qty, 'unitPrice': unitPrice};
+  /// Réduction par pièce.
+  double get discount => listPrice == null || listPrice! <= unitPrice ? 0 : listPrice! - unitPrice;
 
-  factory SaleLine.fromMap(Map<String, dynamic> m) =>
-      SaleLine(productId: _str(m['productId']), name: _str(m['name']), qty: _int(m['qty']), unitPrice: _num(m['unitPrice']));
+  SaleLine copyWith({double? listPrice, double? unitCost}) => SaleLine(
+        productId: productId,
+        name: name,
+        qty: qty,
+        unitPrice: unitPrice,
+        listPrice: listPrice ?? this.listPrice,
+        unitCost: unitCost ?? this.unitCost,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'productId': productId,
+        'name': name,
+        'qty': qty,
+        'unitPrice': unitPrice,
+        if (listPrice != null) 'listPrice': listPrice,
+      };
+
+  factory SaleLine.fromMap(Map<String, dynamic> m) => SaleLine(
+        productId: _str(m['productId']),
+        name: _str(m['name']),
+        qty: _int(m['qty']),
+        unitPrice: _num(m['unitPrice']),
+        listPrice: (m['listPrice'] as num?)?.toDouble(),
+        unitCost: (m['unitCost'] as num?)?.toDouble(),
+      );
 }
 
 class Sale {
@@ -641,19 +733,46 @@ class Sale {
     required this.paymentMode,
     required this.status,
     required this.createdAt,
+    this.sellerName = '',
+    this.discountTotal = 0,
+    this.discountReason = '',
+    this.discountUndeclared = false,
   });
 
   final String id;
   final String type;
   final String shopId;
   final String sellerId;
+  final String sellerName;
   final List<SaleLine> lines;
   final double total;
   final String paymentMode;
   final String status;
   final DateTime? createdAt;
 
+  final double discountTotal;
+  final String discountReason;
+
+  /// Prix sous le catalogue que le vendeur n'a pas signalé : repéré par le serveur.
+  final bool discountUndeclared;
+
   bool get isCompleted => status == 'completed';
+
+  Sale copyWith({String? status, List<SaleLine>? lines}) => Sale(
+        id: id,
+        type: type,
+        shopId: shopId,
+        sellerId: sellerId,
+        sellerName: sellerName,
+        lines: lines ?? this.lines,
+        total: total,
+        paymentMode: paymentMode,
+        status: status ?? this.status,
+        createdAt: createdAt,
+        discountTotal: discountTotal,
+        discountReason: discountReason,
+        discountUndeclared: discountUndeclared,
+      );
 
   factory Sale.fromDoc(Doc d) {
     final m = d.data() ?? const {};
@@ -662,11 +781,15 @@ class Sale {
       type: _str(m['type']),
       shopId: _str(m['shopId']),
       sellerId: _str(m['sellerId']),
+      sellerName: _str(m['sellerName']),
       lines: ((m['lines'] as List?) ?? const []).map((e) => SaleLine.fromMap(_map(e))).toList(),
       total: _num(m['total']),
       paymentMode: _str(m['paymentMode']),
       status: _str(m['status']),
       createdAt: _date(m['createdAt']),
+      discountTotal: _num(m['discountTotal']),
+      discountReason: _str(m['discountReason']),
+      discountUndeclared: m['discountUndeclared'] == true,
     );
   }
 }

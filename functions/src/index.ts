@@ -12,19 +12,20 @@ import {onSchedule} from 'firebase-functions/v2/scheduler';
 import * as attendance from './attendance';
 import {ALERT_MIN_DAYS, ALERT_WINDOW_DAYS, MANAGER_PERMISSIONS, REGION, ROLES, Role, TIME_ZONE} from './config';
 import {ShopFigures, computeProfit} from './profit';
-import {StockLine, aggregateLines, newAverageCost, stockAlert} from './stock';
+import {StockLine, activeShop, aggregateLines, assignedShops, newAverageCost, saleDiscount, stockAlert, stockCorrection} from './stock';
 
 initializeApp();
 const db = getFirestore();
 setGlobalOptions({region: REGION, maxInstances: 10});
 
-type MovementType = 'sale' | 'return' | 'exchange' | 'entry' | 'damaged' | 'transfer_out' | 'transfer_in';
+type MovementType = 'sale' | 'return' | 'exchange' | 'entry' | 'damaged' | 'transfer_out' | 'transfer_in' | 'adjustment';
 
 interface SaleLine {
   productId: string;
   name: string;
   qty: number;
   unitPrice: number;
+  listPrice?: number;
   unitCost?: number;
 }
 
@@ -41,8 +42,8 @@ interface StockChange {
   /** Document source, marqué comme appliqué dans la même transaction (idempotence). */
   source: DocumentReference;
   guardField: string;
-  /** Champs à écrire sur le document source, calculés à partir des coûts moyens. */
-  sourceUpdate?: (costs: Map<string, number>) => Record<string, unknown>;
+  /** Champs à écrire sur le document source, calculés à partir des coûts moyens et des prix catalogue. */
+  sourceUpdate?: (costs: Map<string, number>, prices: Map<string, number>) => Record<string, unknown>;
 }
 
 async function applyStockChange(change: StockChange): Promise<boolean> {
@@ -58,6 +59,7 @@ async function applyStockChange(change: StockChange): Promise<boolean> {
     const stockSnaps = ids.length ? await tx.getAll(...stockRefs) : [];
 
     const costs = new Map<string, number>();
+    const prices = new Map<string, number>();
     ids.forEach((id, i) => {
       const p = productSnaps[i];
       if (!p.exists) throw new Error(`Produit inconnu : ${id}`);
@@ -67,6 +69,7 @@ async function applyStockChange(change: StockChange): Promise<boolean> {
       const isPricedEntry = line.qty > 0 && line.unitCost !== undefined;
       const nextAvg = isPricedEntry ? newAverageCost(totalQty, avg, line.qty, line.unitCost!) : avg;
       costs.set(id, avg);
+      prices.set(id, Number(p.get('price') ?? 0));
 
       tx.update(p.ref, {totalQty: totalQty + line.qty, avgCost: nextAvg, updatedAt: FieldValue.serverTimestamp()});
       const current = stockSnaps[i].exists ? Number(stockSnaps[i].get('qty') ?? 0) : 0;
@@ -88,7 +91,7 @@ async function applyStockChange(change: StockChange): Promise<boolean> {
     });
 
     tx.update(change.source, {
-      ...(change.sourceUpdate ? change.sourceUpdate(costs) : {}),
+      ...(change.sourceUpdate ? change.sourceUpdate(costs, prices) : {}),
       [change.guardField]: true,
     });
     return true;
@@ -98,6 +101,15 @@ async function applyStockChange(change: StockChange): Promise<boolean> {
 // ---------------------------------------------------------------------------
 // Déclencheurs Firestore
 // ---------------------------------------------------------------------------
+
+/** Réduction d'une vente : recalculée ici, pour que le propriétaire la voie même si elle n'est pas signalée. */
+function discountFields(lines: SaleLine[], prices: Map<string, number>) {
+  const d = saleDiscount(lines, prices);
+  return {
+    lines: d.lines,
+    fields: {hasDiscount: d.total > 0, discountTotal: d.total, discountUndeclared: d.undeclared, discountChecked: true},
+  };
+}
 
 /** Ventes, retours et échanges : sortie de stock et coût des pièces vendues. Dette : demande au propriétaire. */
 export const onSaleWritten = onDocumentWritten('sales/{saleId}', async (event) => {
@@ -109,6 +121,11 @@ export const onSaleWritten = onDocumentWritten('sales/{saleId}', async (event) =
   if (created && sale.status === 'pending_debt' && !sale.requestId) {
     // Identifiant fixe : la même vente ne peut pas créer deux demandes.
     const req = db.collection('requests').doc(`debt_${after.id}`);
+    const soldLines = (sale.lines ?? []) as SaleLine[];
+    const ids = [...new Set(soldLines.map((l) => l.productId))];
+    const products = ids.length ? await db.getAll(...ids.map((id) => db.collection('products').doc(id))) : [];
+    const discount = discountFields(soldLines, new Map(products.map((p) => [p.id, Number(p.get('price') ?? 0)])));
+    const discountTotal = discount.fields.discountTotal;
     await db.batch()
       .create(req, {
         type: 'debt',
@@ -116,11 +133,18 @@ export const onSaleWritten = onDocumentWritten('sales/{saleId}', async (event) =
         shopId: sale.shopId,
         createdBy: sale.sellerId,
         createdByName: sale.sellerName ?? '',
-        summary: `${sale.customer?.name ?? 'Client'} · ${sale.total} $`,
-        payload: {saleId: after.id, amount: sale.total, customer: sale.customer ?? null, dueDate: sale.dueDate ?? null},
+        summary: `${sale.customer?.name ?? 'Client'} · ${sale.total} $${discountTotal > 0 ? ` · réduction ${discountTotal} $` : ''}`,
+        payload: {
+          saleId: after.id,
+          amount: sale.total,
+          customer: sale.customer ?? null,
+          dueDate: sale.dueDate ?? null,
+          discountTotal,
+          discountReason: sale.discountReason ?? null,
+        },
         createdAt: FieldValue.serverTimestamp(),
       })
-      .update(after.ref, {requestId: req.id})
+      .update(after.ref, {requestId: req.id, lines: discount.lines, ...discount.fields})
       .commit();
     return;
   }
@@ -137,9 +161,12 @@ export const onSaleWritten = onDocumentWritten('sales/{saleId}', async (event) =
     lines: lines.map((l) => ({productId: l.productId, qty: -l.qty})),
     source: after.ref,
     guardField: 'stockApplied',
-    sourceUpdate: (costs) => {
-      const withCost = lines.map((l) => ({...l, unitCost: costs.get(l.productId) ?? 0}));
+    sourceUpdate: (costs, prices) => {
+      // Une dette a déjà été contrôlée à sa création, au prix catalogue de ce jour-là.
+      const discount = type === 'sale' && sale.discountChecked !== true ? discountFields(lines, prices) : {lines, fields: {}};
+      const withCost = discount.lines.map((l) => ({...l, unitCost: costs.get(l.productId) ?? 0}));
       return {
+        ...discount.fields,
         lines: withCost,
         costTotal: Math.round(withCost.reduce((s, l) => s + l.qty * (l.unitCost ?? 0), 0) * 100) / 100,
         pieces: withCost.reduce((s, l) => s + l.qty, 0),
@@ -231,7 +258,10 @@ interface Caller {
   role: Role;
   /** Rôle enregistré sur le compte. */
   realRole: Role;
+  /** Boutique ouverte. */
   shopId: string | null;
+  /** Toutes ses boutiques. */
+  shopIds: string[];
   permissions: string[];
   name: string;
 }
@@ -242,11 +272,13 @@ async function requireCaller(req: CallableRequest): Promise<Caller> {
   if (!snap.exists || snap.get('active') !== true) throw new HttpsError('permission-denied', 'Compte inactif.');
   const realRole = snap.get('role') as Role;
   const isAdmin = realRole === 'admin';
+  const shopId = activeShop(snap.data()!);
   return {
     uid: req.auth.uid,
     realRole,
     role: isAdmin ? ((snap.get('viewRole') as Role | undefined) ?? 'admin') : realRole,
-    shopId: (isAdmin ? snap.get('viewShopId') : snap.get('shopId')) ?? null,
+    shopId,
+    shopIds: isAdmin ? (shopId ? [shopId] : []) : assignedShops(snap.data()!),
     permissions: isAdmin ? [...MANAGER_PERMISSIONS] : (snap.get('permissions') ?? []),
     name: snap.get('name') ?? '',
   };
@@ -366,8 +398,8 @@ export const decideRequest = onCall(async (req) => {
 /** Le propriétaire crée le compte d'un membre de l'équipe ; l'admin peut aussi créer propriétaires et admins. */
 export const createStaffUser = onCall(async (req) => {
   const caller = await requireOwnerOrAdmin(req);
-  const {name, email, password, phone, role} = req.data as Record<string, string>;
-  const shopId = (req.data?.shopId as string | null | undefined) || null;
+  const {name, password, phone, role} = req.data as Record<string, string>;
+  const email = String(req.data?.email ?? '').trim();
   if (!name || !email || !role) throw new HttpsError('invalid-argument', 'Champs manquants.');
   if (!ROLES.includes(role as Role)) throw new HttpsError('invalid-argument', 'Rôle invalide.');
   if (caller.realRole !== 'admin' && !SHOP_ROLES.includes(role as Role)) {
@@ -376,9 +408,11 @@ export const createStaffUser = onCall(async (req) => {
   // Sans mot de passe, la personne active son compte avec le code à 6 chiffres. Les anciennes versions
   // de l'application envoient encore un mot de passe provisoire.
   if (password && password.length < 8) throw new HttpsError('invalid-argument', 'Mot de passe de 8 caractères minimum.');
-  await checkShop(role as Role, shopId);
+  const shops = await shopFields(role as Role, req.data);
 
-  const user = await getAuth().createUser({email, password: password || randomBytes(24).toString('base64'), displayName: name});
+  const user = await getAuth()
+    .createUser({email, password: password || randomBytes(24).toString('base64'), displayName: name})
+    .catch(emailError);
   const code = password ? null : attendance.newActivationCode();
   const batch = db.batch();
   if (code) batch.set(secretsOf(user.uid), {activation: activationFor(code)});
@@ -387,7 +421,7 @@ export const createStaffUser = onCall(async (req) => {
     email,
     phone: phone ?? '',
     role,
-    shopId: SHOP_ROLES.includes(role as Role) ? shopId : null,
+    ...shops,
     active: true,
     permissions: [],
     ...(role === 'admin' ? {viewRole: 'admin', viewShopId: null} : {}),
@@ -399,12 +433,98 @@ export const createStaffUser = onCall(async (req) => {
   return {uid: user.uid, code};
 });
 
-async function checkShop(role: Role, shopId: string | null) {
-  if (!SHOP_ROLES.includes(role)) return;
-  if (!shopId) throw new HttpsError('invalid-argument', 'Boutique obligatoire pour ce rôle.');
-  const shop = await db.collection('shops').doc(shopId).get();
-  if (!shop.exists) throw new HttpsError('not-found', 'Boutique introuvable.');
+/** Erreurs d'adresse de Firebase Auth, en clair pour celui qui crée le compte. */
+function emailError(e: {code?: string}): never {
+  if (e?.code === 'auth/email-already-exists') throw new HttpsError('already-exists', 'Cet e-mail est déjà utilisé par un autre compte.');
+  if (e?.code === 'auth/invalid-email') throw new HttpsError('invalid-argument', 'E-mail invalide.');
+  throw e;
 }
+
+/**
+ * Boutiques à enregistrer sur un compte. Un gérant peut en avoir plusieurs : la première est la
+ * principale (présences). Les anciennes versions de l'application n'envoient que shopId.
+ */
+async function shopFields(role: Role, data: {shopId?: unknown; shopIds?: unknown}): Promise<{shopId: string | null; shopIds: string[]}> {
+  if (!SHOP_ROLES.includes(role)) return {shopId: null, shopIds: []};
+  const asked = role === 'manager' && Array.isArray(data?.shopIds) && data.shopIds.length ? data.shopIds : [data?.shopId];
+  const ids = [...new Set(asked)].filter((id): id is string => typeof id === 'string' && id !== '');
+  if (!ids.length) throw new HttpsError('invalid-argument', 'Boutique obligatoire pour ce rôle.');
+  const found = await db.getAll(...ids.map((id) => db.collection('shops').doc(id)));
+  if (found.some((d) => !d.exists)) throw new HttpsError('not-found', 'Boutique introuvable.');
+  return {shopId: ids[0], shopIds: ids};
+}
+
+/** Le propriétaire ou l'admin choisit les boutiques d'un gérant ; la première est la principale. */
+export const setManagerShops = onCall(async (req) => {
+  const target = await manageableUser(await requireOwnerOrAdmin(req), req.data?.uid);
+  if (target.get('role') !== 'manager') throw new HttpsError('failed-precondition', 'Ce compte n’est pas un gérant.');
+  await target.ref.update(await shopFields('manager', {shopIds: req.data?.shopIds}));
+  return {ok: true};
+});
+
+/** Corrige l'e-mail d'un compte jamais activé et rend un nouveau code. */
+export const setStaffEmail = onCall(async (req) => {
+  const target = await manageableUser(await requireOwnerOrAdmin(req), req.data?.uid);
+  const email = String(req.data?.email ?? '').trim();
+  if (!email) throw new HttpsError('invalid-argument', 'E-mail requis.');
+  if (target.get('activated') !== false) {
+    throw new HttpsError('failed-precondition', 'Ce compte est déjà activé : son e-mail ne peut plus changer.');
+  }
+  await getAuth().updateUser(target.id, {email}).catch(emailError);
+  const code = attendance.newActivationCode();
+  const batch = db.batch();
+  batch.update(target.ref, {email});
+  batch.set(secretsOf(target.id), {activation: activationFor(code)}, {merge: true});
+  await batch.commit();
+  return {code};
+});
+
+/** Correction d'une quantité après comptage : appliquée tout de suite, avec son motif, et visible du propriétaire. */
+export const adjustStock = onCall(async (req) => {
+  const caller = await requireCaller(req);
+  const {shopId, productId, expectedQty, newQty} = (req.data ?? {}) as Record<string, unknown>;
+  const reason = String(req.data?.reason ?? '').trim().slice(0, 300);
+  if (typeof shopId !== 'string' || !shopId || typeof productId !== 'string' || !productId) {
+    throw new HttpsError('invalid-argument', 'Boutique et produit requis.');
+  }
+  if (caller.role !== 'owner' && !(caller.role === 'manager' && caller.shopIds.includes(shopId))) {
+    throw new HttpsError('permission-denied', 'Vous ne pouvez pas corriger le stock de cette boutique.');
+  }
+  if (!reason) throw new HttpsError('invalid-argument', 'Indiquez le motif de la correction.');
+
+  await db.runTransaction(async (tx) => {
+    const [product, stock, shop] = await tx.getAll(
+      db.collection('products').doc(productId), db.collection('stock').doc(`${shopId}_${productId}`), db.collection('shops').doc(shopId),
+    );
+    if (!product.exists || !shop.exists) throw new HttpsError('not-found', 'Produit ou boutique introuvable.');
+    const current = Number(stock.get('qty') ?? 0);
+    const delta = stockCorrection(current, newQty);
+    if (delta === null) throw new HttpsError('invalid-argument', 'Quantité invalide.');
+    // Une vente a pu arriver pendant le comptage : on ne l'efface pas.
+    if (current !== expectedQty) {
+      throw new HttpsError('failed-precondition', `Le stock a changé entre-temps : ${current} maintenant. Vérifiez puis recommencez.`);
+    }
+    if (delta === 0) throw new HttpsError('failed-precondition', 'La quantité est déjà la bonne.');
+    tx.set(stock.ref, {shopId, productId, qty: current + delta, updatedAt: FieldValue.serverTimestamp()}, {merge: true});
+    tx.update(product.ref, {totalQty: Number(product.get('totalQty') ?? 0) + delta, updatedAt: FieldValue.serverTimestamp()});
+    tx.create(db.collection('movements').doc(), {
+      type: 'adjustment' satisfies MovementType,
+      shopId,
+      productId,
+      productName: product.get('name') ?? '',
+      qty: delta,
+      before: current,
+      after: current + delta,
+      reason,
+      unitCost: Number(product.get('avgCost') ?? 0),
+      refId: null,
+      userId: caller.uid,
+      userName: caller.name,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  });
+  return {ok: true};
+});
 
 /** Compte que le propriétaire ou l'admin peut gérer : jamais le sien, ni un propriétaire ou un admin pour un propriétaire. */
 async function manageableUser(caller: Caller, uid: unknown): Promise<DocumentSnapshot> {
@@ -430,6 +550,24 @@ export const setUserActive = onCall(async (req) => {
   return {ok: true};
 });
 
+/**
+ * Le super admin supprime un compte pour de bon. Ventes, dépenses et présences restent : elles portent
+ * déjà le nom de la personne. L'e-mail redevient libre.
+ */
+export const deleteUser = onCall(async (req) => {
+  const target = await manageableUser(await requireAdmin(req), req.data?.uid);
+  // La connexion d'abord : si la suite échoue, le compte reste dans la liste et l'on peut recommencer.
+  await getAuth().deleteUser(target.id).catch((e) => {
+    if (e?.code !== 'auth/user-not-found') throw e;
+  });
+  const batch = db.batch();
+  batch.delete(target.ref);
+  batch.delete(secretsOf(target.id));
+  batch.delete(db.collection('userPhotos').doc(target.id));
+  await batch.commit();
+  return {ok: true};
+});
+
 /** Le propriétaire ou l'admin ouvre ou ferme des fonctions au gérant. */
 export const setManagerPermissions = onCall(async (req) => {
   await requireOwnerOrAdmin(req);
@@ -445,15 +583,13 @@ export const setManagerPermissions = onCall(async (req) => {
 export const setUserRole = onCall(async (req) => {
   const admin = await requireAdmin(req);
   const {uid, role} = req.data as {uid: string; role: string};
-  const shopId = (req.data?.shopId as string | null | undefined) || null;
   if (!uid || !ROLES.includes(role as Role)) throw new HttpsError('invalid-argument', 'uid et rôle valides requis.');
   if (uid === admin.uid) throw new HttpsError('failed-precondition', 'Vous ne pouvez pas changer votre propre rôle.');
   const snap = await db.collection('users').doc(uid).get();
   if (!snap.exists) throw new HttpsError('not-found', 'Compte introuvable.');
-  await checkShop(role as Role, shopId);
   await snap.ref.update({
     role,
-    shopId: SHOP_ROLES.includes(role as Role) ? shopId : null,
+    ...(await shopFields(role as Role, req.data)),
     permissions: role === 'manager' ? (snap.get('permissions') ?? []) : [],
     viewRole: role === 'admin' ? 'admin' : FieldValue.delete(),
     viewShopId: role === 'admin' ? null : FieldValue.delete(),
@@ -642,23 +778,36 @@ export const activateAccount = onCall(async (req) => {
   }
   if (password.length < 8) throw new HttpsError('invalid-argument', 'Mot de passe de 8 caractères minimum.');
   // Même réponse dans tous les cas, pour ne pas révéler quelles adresses sont enregistrées.
-  const refused = () =>
-    new HttpsError('permission-denied', 'E-mail ou code incorrect, ou code expiré. Après 5 essais, demandez un nouveau code.');
+  // La vraie raison va dans les journaux, sans l'e-mail ni le code.
+  const refused = (reason: string) => {
+    logger.warn(`Première connexion refusée : ${reason}`, {reason});
+    return new HttpsError(
+      'permission-denied',
+      'Connexion refusée. Vérifiez d’abord l’e-mail, lettre par lettre : il doit être celui donné au propriétaire. '
+        + 'Vérifiez ensuite le code. S’il a plus de 7 jours ou après 5 essais, demandez un nouveau code.',
+    );
+  };
 
-  const user = await getAuth().getUserByEmail(email.trim()).catch(() => null);
-  if (!user || user.disabled) throw refused();
-  const valid = await db.runTransaction(async (tx) => {
+  const user = await getAuth().getUserByEmail(email.trim()).catch((e) => {
+    if (e?.code === 'auth/user-not-found' || e?.code === 'auth/invalid-email') return null;
+    throw e;
+  });
+  if (!user) throw refused('unknown_email');
+  if (user.disabled) throw refused('disabled');
+  const refusal = await db.runTransaction(async (tx): Promise<string | null> => {
     const ref = secretsOf(user.uid);
     const activation = (await tx.get(ref)).get('activation');
-    if (!activation || activation.fails >= attendance.MAX_CODE_FAILS || activation.expiresAt.toMillis() < Date.now()) return false;
+    if (!activation) return 'no_code';
+    if (activation.fails >= attendance.MAX_CODE_FAILS) return 'too_many';
+    if (activation.expiresAt.toMillis() < Date.now()) return 'expired';
     if (!attendance.codeMatches(code, activation)) {
       tx.update(ref, {'activation.fails': FieldValue.increment(1)});
-      return false;
+      return 'wrong_code';
     }
     tx.update(ref, {activation: FieldValue.delete()});
-    return true;
+    return null;
   });
-  if (!valid) throw refused();
+  if (refusal) throw refused(refusal);
   await getAuth().updateUser(user.uid, {password});
   await getAuth().revokeRefreshTokens(user.uid);
   await db.collection('users').doc(user.uid).update({activated: true});
@@ -771,9 +920,14 @@ export const tabletTeam = onCall(async (req) => {
   if (!tablet || !attendance.signatureMatches(tablet.secret, `team.${tabletId}.${at}`, signature)) {
     throw new HttpsError('permission-denied', 'Cette tablette n’est plus enregistrée.');
   }
-  const team = await db.collection('users').where('shopId', '==', tablet.shopId).get();
+  // Un gérant pointe dans toutes ses boutiques ; les comptes plus anciens n'ont que shopId.
+  const [main, several] = await Promise.all([
+    db.collection('users').where('shopId', '==', tablet.shopId).get(),
+    db.collection('users').where('shopIds', 'array-contains', tablet.shopId).get(),
+  ]);
+  const people = new Map([...main.docs, ...several.docs].map((d) => [d.id, d]));
   return {
-    team: team.docs
+    team: [...people.values()]
       .filter((d) => d.get('active') === true && SHOP_ROLES.includes(d.get('role')))
       .map((d) => ({uid: d.id, name: d.get('name') ?? '', hasPunchCode: d.get('hasPunchCode') === true})),
   };
@@ -813,7 +967,7 @@ export const onPunchCreated = onDocumentCreated('attendancePunches/{punchId}', a
 
     if (user.get('active') !== true || !SHOP_ROLES.includes(user.get('role'))) return void reject('Compte inactif.');
     if (!tablet) return void reject('Tablette non enregistrée.');
-    if (tablet.shopId !== p.shopId || user.get('shopId') !== p.shopId) return void reject('Cette personne n’est pas de cette boutique.');
+    if (tablet.shopId !== p.shopId || !assignedShops(user.data()!).includes(p.shopId)) return void reject('Cette personne n’est pas de cette boutique.');
     if (atMs - receivedMs > attendance.CLOCK_GAP_MS) return void reject('L’heure de l’appareil est en avance.');
 
     if (p.method === 'phone') {

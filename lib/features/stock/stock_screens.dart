@@ -74,6 +74,15 @@ class StockHomeScreen extends ConsumerWidget {
         IconButton(tooltip: 'Se déconnecter', icon: const Icon(Icons.logout), onPressed: ref.watch(signOutProvider)),
       ]),
       body: PageBody(children: [
+        // Un super admin change de boutique avec sa vue.
+        if (!me.isAdmin && me.shopIds.length > 1)
+          ChoiceRow<String>(
+            options: me.shopIds,
+            selected: shopId,
+            label: (id) => names[id] ?? '',
+            onSelected: (id) => runOffline(context, () => ref.read(repositoryProvider).openShop(me.id, id),
+                success: 'Boutique ouverte : ${names[id] ?? ''}.'),
+          ),
         AdaptiveGrid(minItemWidth: 150, children: [
           tile('Entrée de stock', 'Commande reçue', Icons.move_to_inbox_outlined, AppColors.success, '/stock/entry'),
           tile('Transfert', 'Vers une autre boutique', Icons.swap_horiz, AppColors.info, '/stock/transfer'),
@@ -123,46 +132,47 @@ class StockHomeScreen extends ConsumerWidget {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                onTap: me.can(ManagerPermission.setPrice) ? () => _proposePrice(context, ref, me, p) : null,
+                onTap: () => context.push('/stock/product/${p.id}'),
               ),
           ]),
         ),
       ]),
     );
   }
+}
 
-  Future<void> _proposePrice(BuildContext context, WidgetRef ref, UserProfile me, Product p) async {
-    final c = TextEditingController(text: p.price.toStringAsFixed(2));
-    final price = await showDialog<double>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Proposer un prix · ${p.name}'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          ValueRow('Prix actuel', usd(p.price)),
-          TextField(
-            controller: c,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(labelText: 'Prix proposé', suffixText: 'USD'),
-          ),
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
-          TextButton(onPressed: () => Navigator.pop(ctx, parseAmount(c.text)), child: const Text('Envoyer')),
-        ],
-      ),
-    );
-    if (price == null || price <= 0 || !context.mounted) return;
-    runOffline(
-      context,
-      () => ref.read(repositoryProvider).createRequest(
-            by: me,
-            type: 'manager_change',
-            summary: 'Nouveau prix : ${p.name} · ${usd(price)}',
-            payload: {'action': 'setPrice', 'permission': ManagerPermission.setPrice, 'productId': p.id, 'price': price},
-          ),
-      success: 'Proposition envoyée au propriétaire.',
-    );
-  }
+/// Prix proposé par un gérant autorisé : validé par le propriétaire.
+Future<void> proposePrice(BuildContext context, WidgetRef ref, UserProfile me, Product p) async {
+  final c = TextEditingController(text: p.price.toStringAsFixed(2));
+  final price = await showDialog<double>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('Proposer un prix · ${p.name}'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        ValueRow('Prix actuel', usd(p.price)),
+        TextField(
+          controller: c,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(labelText: 'Prix proposé', suffixText: 'USD'),
+        ),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+        TextButton(onPressed: () => Navigator.pop(ctx, parseAmount(c.text)), child: const Text('Envoyer')),
+      ],
+    ),
+  );
+  if (price == null || price <= 0 || !context.mounted) return;
+  runOffline(
+    context,
+    () => ref.read(repositoryProvider).createRequest(
+          by: me,
+          type: 'manager_change',
+          summary: 'Nouveau prix : ${p.name} · ${usd(price)}',
+          payload: {'action': 'setPrice', 'permission': ManagerPermission.setPrice, 'productId': p.id, 'price': price},
+        ),
+    success: 'Proposition envoyée au propriétaire.',
+  );
 }
 
 // ---------------------------------------------------------------------------

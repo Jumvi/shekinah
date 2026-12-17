@@ -24,12 +24,13 @@ class Destination {
   final bool desktopOnly;
 }
 
-List<Destination> destinationsFor(UserProfile me, {int pendingRequests = 0}) {
+List<Destination> destinationsFor(UserProfile me, {int pendingRequests = 0, int newNotices = 0}) {
   switch (me.role) {
     case Role.admin:
       return const [
         Destination('Vue d’ensemble', Icons.space_dashboard_outlined, '/admin', section: 'Administration'),
         Destination('Utilisateurs', Icons.people_outline, '/admin/users'),
+        Destination('Boutiques', Icons.storefront_outlined, '/admin/shops'),
         Destination('Accès', Icons.admin_panel_settings_outlined, '/admin/access'),
       ];
     case Role.owner:
@@ -37,9 +38,11 @@ List<Destination> destinationsFor(UserProfile me, {int pendingRequests = 0}) {
         const Destination('Accueil', Icons.dashboard_outlined, '/owner', section: 'Pilotage'),
         const Destination('Stock', Icons.inventory_2_outlined, '/owner/stock'),
         Destination('Demandes', Icons.fact_check_outlined, '/owner/requests', badge: pendingRequests),
+        Destination('Réductions', Icons.sell_outlined, '/owner/notices', badge: newNotices, desktopOnly: true),
         const Destination('Dépenses', Icons.receipt_long_outlined, '/owner/expenses', desktopOnly: true),
         const Destination('Commandes', Icons.local_shipping_outlined, '/owner/orders', desktopOnly: true),
-        const Destination('Utilisateurs', Icons.people_outline, '/owner/users', section: 'Équipe', desktopOnly: true),
+        const Destination('Boutiques', Icons.storefront_outlined, '/owner/shops', section: 'Équipe', desktopOnly: true),
+        const Destination('Utilisateurs', Icons.people_outline, '/owner/users', desktopOnly: true),
         const Destination('Présences', Icons.how_to_reg_outlined, '/owner/attendance', desktopOnly: true),
         const Destination('Autorisations', Icons.lock_open_outlined, '/owner/permissions', desktopOnly: true),
         const Destination('Charges fixes', Icons.payments_outlined, '/owner/charges', desktopOnly: true),
@@ -79,7 +82,7 @@ class AdaptiveShell extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final me = ref.watch(meProvider);
     final pending = me.isOwner ? (ref.watch(pendingRequestsProvider).valueOrNull?.length ?? 0) : 0;
-    final all = destinationsFor(me, pendingRequests: pending);
+    final all = destinationsFor(me, pendingRequests: pending, newNotices: me.isOwner ? ref.watch(newNoticesProvider) : 0);
     final desktop = context.isDesktop;
     final destinations = desktop ? all : all.where((d) => !d.desktopOnly).toList();
 

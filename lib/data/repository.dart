@@ -5,6 +5,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 import '../core/attendance.dart';
 import '../core/config.dart';
+import '../core/discount.dart';
 import '../core/format.dart';
 import '../models/models.dart';
 import 'server.dart';
@@ -51,10 +52,30 @@ class Repository {
   Stream<List<StockLevel>> stockForProduct(String productId) =>
       _c('stock').where('productId', isEqualTo: productId).snapshots().map((s) => _list(s, StockLevel.fromDoc));
 
-  Stream<List<Movement>> movements(String productId) => _c('movements')
-      .where('productId', isEqualTo: productId)
+  /// [shopId] est obligatoire hors du propriétaire : les règles limitent chacun à sa boutique.
+  Stream<List<Movement>> movements(String productId, {String? shopId}) {
+    Query<Map<String, dynamic>> q = _c('movements').where('productId', isEqualTo: productId);
+    if (shopId != null) q = q.where('shopId', isEqualTo: shopId);
+    return q
+        .orderBy('createdAt', descending: true)
+        .limit(20)
+        .snapshots()
+        .map((s) => _list(s, Movement.fromDoc));
+  }
+
+  /// Dernières ventes avec réduction, pour le propriétaire.
+  Stream<List<Sale>> discountedSales() => _c('sales')
+      .where('hasDiscount', isEqualTo: true)
       .orderBy('createdAt', descending: true)
-      .limit(20)
+      .limit(100)
+      .snapshots()
+      .map((s) => _list(s, Sale.fromDoc));
+
+  /// Dernières corrections de quantité, pour le propriétaire.
+  Stream<List<Movement>> stockCorrections() => _c('movements')
+      .where('type', isEqualTo: 'adjustment')
+      .orderBy('createdAt', descending: true)
+      .limit(100)
       .snapshots()
       .map((s) => _list(s, Movement.fromDoc));
 
@@ -225,9 +246,23 @@ class Repository {
     return ref.id;
   }
 
+  /// Une nouvelle photo prend un nouvel identifiant : les copies gardées sur les appareils restent justes.
+  Future<void> setProductPhoto(Product p, Uint8List photo) async {
+    final batch = db.batch();
+    final id = '${p.id}_${DateTime.now().millisecondsSinceEpoch}';
+    batch.set(_c('productPhotos').doc(id), {'data': Blob(photo)});
+    batch.update(_c('products').doc(p.id),
+        {'photoUrl': '$firestorePhotoPrefix$id', 'updatedAt': FieldValue.serverTimestamp()});
+    final old = p.photoUrl;
+    if (old != null && old.startsWith(firestorePhotoPrefix)) {
+      batch.delete(_c('productPhotos').doc(old.substring(firestorePhotoPrefix.length)));
+    }
+    await batch.commit();
+  }
+
   /// Photo rangée dans Firestore. Elle ne change jamais : la copie de l'appareil suffit.
-  Future<Uint8List?> productPhoto(String productId) async {
-    final ref = _c('productPhotos').doc(productId);
+  Future<Uint8List?> productPhoto(String photoId) async {
+    final ref = _c('productPhotos').doc(photoId);
     Doc doc;
     try {
       doc = await ref.get(const GetOptions(source: Source.cache));
@@ -249,8 +284,10 @@ class Repository {
     String? customerName,
     String? customerPhone,
     DateTime? dueDate,
+    String? discountReason,
   }) async {
     final ref = _c('sales').doc();
+    final discount = declaredDiscount(lines);
     await ref.set({
       'type': 'sale',
       'shopId': seller.shopId,
@@ -264,6 +301,8 @@ class Repository {
           ? {'name': customerName ?? '', 'phone': customerPhone ?? ''}
           : null,
       if (dueDate != null) 'dueDate': Timestamp.fromDate(dueDate),
+      'hasDiscount': discount > 0,
+      if (discount > 0) ...{'discountTotal': discount, 'discountReason': discountReason ?? ''},
       'stockApplied': false,
       'createdAt': FieldValue.serverTimestamp(),
     });
@@ -528,6 +567,17 @@ class Repository {
 
   Future<void> saveAttendanceSettings(AttendanceSettings s) => _c('settings').doc('attendance').set(s.toMap());
 
+  /// Crée la boutique si [id] est null ; rend son identifiant.
+  Future<String> saveShop({String? id, required String name, required String city}) async {
+    final doc = _c('shops').doc(id);
+    await doc.set({
+      'name': name,
+      'city': city,
+      if (id == null) 'createdAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+    return doc.id;
+  }
+
   Future<void> setShopLocation(String shopId, {required double lat, required double lng, required int radius}) =>
       _c('shops').doc(shopId).update({'lat': lat, 'lng': lng, 'radius': radius});
 
@@ -561,15 +611,40 @@ class Repository {
     required String email,
     required String phone,
     required Role role,
-    String? shopId,
+    List<String> shopIds = const [],
   }) async =>
       (await _call('createStaffUser', {
         'name': name,
         'email': email,
         'phone': phone,
         'role': role.name,
-        'shopId': shopId,
+        'shopId': shopIds.firstOrNull,
+        'shopIds': shopIds,
       }))['code'] as String;
+
+  /// Corrige l'e-mail d'un compte jamais activé et rend son nouveau code.
+  Future<String> setStaffEmail(String uid, String email) async =>
+      (await _call('setStaffEmail', {'uid': uid, 'email': email}))['code'] as String;
+
+  /// Boutiques d'un gérant, la principale en premier.
+  Future<void> setManagerShops(String uid, List<String> shopIds) =>
+      _call('setManagerShops', {'uid': uid, 'shopIds': shopIds});
+
+  /// Remplace la quantité d'une boutique par celle comptée. Refusé si le stock n'est plus à [expectedQty].
+  Future<void> adjustStock({
+    required String shopId,
+    required String productId,
+    required int expectedQty,
+    required int newQty,
+    required String reason,
+  }) =>
+      _call('adjustStock', {
+        'shopId': shopId,
+        'productId': productId,
+        'expectedQty': expectedQty,
+        'newQty': newQty,
+        'reason': reason,
+      });
 
   /// Nouveau code de première connexion ; l'ancien ne marche plus.
   Future<String> resetActivationCode(String uid) async =>
@@ -625,13 +700,23 @@ class Repository {
         'reason': reason,
       });
 
-  /// Super admin : changer le rôle et la boutique d'un compte.
-  Future<void> setUserRole(String uid, Role role, String? shopId) =>
-      _call('setUserRole', {'uid': uid, 'role': role.name, 'shopId': shopId});
+  /// Super admin : changer le rôle et les boutiques d'un compte.
+  Future<void> setUserRole(String uid, Role role, List<String> shopIds) =>
+      _call('setUserRole', {'uid': uid, 'role': role.name, 'shopId': shopIds.firstOrNull, 'shopIds': shopIds});
+
+  /// Gérant de plusieurs boutiques : ouvrir l'une d'elles.
+  Future<void> openShop(String uid, String shopId) => _c('users').doc(uid).update({'viewShopId': shopId});
+
+  /// Propriétaire : réductions et corrections vues jusqu'à maintenant.
+  Future<void> markNoticesSeen(String uid) =>
+      _c('users').doc(uid).update({'noticesSeenAt': FieldValue.serverTimestamp()});
 
   /// Super admin : choisir le rôle (et la boutique) dans lequel il voit et agit.
   Future<void> setView(String uid, Role role, String? shopId) =>
       _c('users').doc(uid).update({'viewRole': role.name, 'viewShopId': shopRoles.contains(role) ? shopId : null});
+
+  /// Super admin : suppression définitive ; l'historique garde le nom de la personne.
+  Future<void> deleteUser(String uid) => _call('deleteUser', {'uid': uid});
 
   Future<void> setUserActive(String uid, bool active) => _call('setUserActive', {'uid': uid, 'active': active});
 

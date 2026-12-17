@@ -7,6 +7,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 import '../core/attendance.dart';
 import '../core/config.dart';
+import '../core/discount.dart';
 import '../core/format.dart';
 import '../core/order_profit.dart';
 import '../models/models.dart';
@@ -17,6 +18,7 @@ import 'repository.dart';
 const demoUserId = 'demo';
 
 /// Code personnel de tous les comptes du mode test.
+/// Code de toute l'équipe fictive ; le compte test peut changer le sien dans « Mon profil ».
 const demoPunchCode = '4821';
 
 /// En mode test, l'appareil sert à la fois de téléphone lié et de tablette enregistrée.
@@ -38,6 +40,7 @@ class DemoRepository implements Repository {
 
   final _users = <UserProfile>[];
   final _shops = <Shop>[];
+  String _myPunchCode = demoPunchCode;
   final _products = <String, Product>{};
   final _photos = <String, Uint8List>{};
   final _stock = <String, StockLevel>{};
@@ -121,10 +124,21 @@ class DemoRepository implements Repository {
       _watch(() => _stock.values.where((s) => s.productId == productId).toList());
 
   @override
-  Stream<List<Movement>> movements(String productId) => _watch(() => _recent(
-          _movements.where((m) => m.productId == productId).map((m) => m.movement), (m) => m.createdAt)
+  Stream<List<Movement>> movements(String productId, {String? shopId}) => _watch(() => _recent(
+          _movements
+              .where((m) => m.productId == productId && (shopId == null || m.movement.shopId == shopId))
+              .map((m) => m.movement),
+          (m) => m.createdAt)
       .take(20)
       .toList());
+
+  @override
+  Stream<List<Sale>> discountedSales() => _watch(
+      () => _recent(_sales.values.map((s) => s.sale).where((s) => s.discountTotal > 0), (s) => s.createdAt));
+
+  @override
+  Stream<List<Movement>> stockCorrections() => _watch(() =>
+      _recent(_movements.map((m) => m.movement).where((m) => m.type == 'adjustment'), (m) => m.createdAt));
 
   @override
   Stream<List<StockAlert>> stockAlerts() => _watch(() => List.of(_alerts));
@@ -178,7 +192,7 @@ class DemoRepository implements Repository {
       _watch(() => _transfers.values.where((t) => t.toShopId == shopId && t.status == 'sent').toList());
 
   @override
-  Future<Uint8List?> productPhoto(String productId) async => _photos[productId];
+  Future<Uint8List?> productPhoto(String photoId) async => _photos[photoId];
 
   // ---------------------------------------------------------------- écritures
 
@@ -237,6 +251,13 @@ class DemoRepository implements Repository {
   }
 
   @override
+  Future<void> setProductPhoto(Product p, Uint8List photo) => _change(() {
+        final id = _id('photo');
+        _photos[id] = photo;
+        _products[p.id] = _copyProduct(_products[p.id]!, photoUrl: '$firestorePhotoPrefix$id');
+      });
+
+  @override
   Future<void> setPrice(String productId, double price) =>
       _change(() => _products[productId] = _copyProduct(_products[productId]!, price: price));
 
@@ -248,8 +269,10 @@ class DemoRepository implements Repository {
     String? customerName,
     String? customerPhone,
     DateTime? dueDate,
+    String? discountReason,
   }) async {
     final id = _id('vente');
+    final discount = saleDiscount(lines, (id) => _products[id]?.price ?? 0);
     final debt = mode == PaymentMode.debt;
     await _change(() {
       final sale = Sale(
@@ -257,7 +280,11 @@ class DemoRepository implements Repository {
         type: 'sale',
         shopId: seller.shopId ?? '',
         sellerId: seller.id,
-        lines: lines,
+        sellerName: seller.name,
+        lines: discount.lines,
+        discountTotal: discount.total,
+        discountReason: discountReason ?? '',
+        discountUndeclared: discount.undeclared,
         total: lines.fold(0, (s, l) => s + l.total),
         paymentMode: paymentModeKey(mode),
         status: debt ? 'pending_debt' : 'completed',
@@ -266,8 +293,14 @@ class DemoRepository implements Repository {
       if (!debt) return _completeSale(sale);
       _sales[id] = _DemoSale(sale);
       final customer = (customerName ?? '').isEmpty ? 'Client' : customerName!;
-      _addRequest('debt', sale.shopId, seller.name, '$customer · ${usd(sale.total)}',
-          {'saleId': id, 'amount': sale.total, 'customer': {'name': customer, 'phone': customerPhone ?? ''}}, DateTime.now());
+      final reduced = sale.discountTotal > 0 ? ' · réduction ${usd(sale.discountTotal)}' : '';
+      _addRequest('debt', sale.shopId, seller.name, '$customer · ${usd(sale.total)}$reduced', {
+        'saleId': id,
+        'amount': sale.total,
+        'customer': {'name': customer, 'phone': customerPhone ?? ''},
+        'discountTotal': sale.discountTotal,
+        'discountReason': discountReason,
+      }, DateTime.now());
     });
     return id;
   }
@@ -415,6 +448,41 @@ class DemoRepository implements Repository {
   }) =>
       _change(() => _move('damaged', shopId, productId, -qty.abs()));
 
+  @override
+  Future<void> adjustStock({
+    required String shopId,
+    required String productId,
+    required int expectedQty,
+    required int newQty,
+    required String reason,
+  }) async {
+    final key = '${shopId}_$productId';
+    final current = _stock[key]?.qty ?? 0;
+    if (current != expectedQty) throw 'Le stock a changé entre-temps : $current maintenant. Vérifiez puis recommencez.';
+    await _change(() {
+      final p = _products[productId]!;
+      final delta = newQty - current;
+      _stock[key] = StockLevel(shopId: shopId, productId: productId, qty: newQty);
+      _products[productId] = _copyProduct(p, totalQty: p.totalQty + delta);
+      _movements.add((
+        productId: productId,
+        movement: Movement(
+          id: _id('mouvement'),
+          type: 'adjustment',
+          shopId: shopId,
+          qty: delta,
+          createdAt: DateTime.now(),
+          productId: productId,
+          productName: p.name,
+          before: current,
+          after: newQty,
+          reason: reason,
+          userName: _me.name,
+        ),
+      ));
+    });
+  }
+
   /// Aucun écran ne relit les fermetures de caisse.
   @override
   Future<void> closeCashSession({
@@ -460,13 +528,14 @@ class DemoRepository implements Repository {
   void _completeSale(Sale sale) {
     var cost = 0.0;
     var pieces = 0;
+    final lines = [for (final l in sale.lines) l.copyWith(unitCost: _products[l.productId]!.avgCost)];
     for (final l in sale.lines) {
       cost += l.qty * _products[l.productId]!.avgCost;
       pieces += l.qty;
       _move(switch (sale.type) { 'refund' => 'return', 'exchange' => 'exchange', _ => 'sale' }, sale.shopId,
           l.productId, -l.qty);
     }
-    _sales[sale.id] = _DemoSale(sale, cost: cost, pieces: pieces);
+    _sales[sale.id] = _DemoSale(sale.copyWith(lines: lines), cost: cost, pieces: pieces);
   }
 
   /// Un mouvement de stock : quantités, coût moyen pondéré pour une entrée, historique.
@@ -495,9 +564,9 @@ class DemoRepository implements Repository {
         if (r.type == 'debt') {
           final s = _sales[p['saleId']]!.sale;
           if (approve) {
-            _completeSale(_copySale(s, 'completed'));
+            _completeSale(s.copyWith(status: 'completed'));
           } else {
-            _sales[s.id] = _DemoSale(_copySale(s, 'rejected'));
+            _sales[s.id] = _DemoSale(s.copyWith(status: 'rejected'));
           }
         } else if (approve && r.type == 'return') {
           _completeDecided(r, 'refund',
@@ -658,11 +727,28 @@ class DemoRepository implements Repository {
     required String email,
     required String phone,
     required Role role,
-    String? shopId,
+    List<String> shopIds = const [],
   }) async {
-    await _change(() => _addUser(name, email, role, shopId, phone: phone, activated: false));
+    await _change(() =>
+        _addUser(name, email, role, shopIds.firstOrNull, shopIds: shopIds, phone: phone, activated: false));
     return _newCode();
   }
+
+  @override
+  Future<String> setStaffEmail(String uid, String email) async {
+    await _updateUser(uid, email: email);
+    return _newCode();
+  }
+
+  @override
+  Future<void> setManagerShops(String uid, List<String> shopIds) =>
+      _updateUser(uid, shopId: () => shopIds.first, shopIds: shopIds);
+
+  @override
+  Future<void> openShop(String uid, String shopId) => setView(uid, Role.manager, shopId);
+
+  @override
+  Future<void> markNoticesSeen(String uid) => _updateUser(uid, noticesSeenAt: DateTime.now());
 
   @override
   Future<String> resetActivationCode(String uid) async => _newCode();
@@ -681,7 +767,10 @@ class DemoRepository implements Repository {
       _updateUser(demoUserId, profile: (lastName: lastName, middleName: middleName, firstName: firstName, phone: phone));
 
   @override
-  Future<void> setPunchCode(String code) => _updateUser(demoUserId, hasPunchCode: true);
+  Future<void> setPunchCode(String code) {
+    _myPunchCode = code;
+    return _updateUser(demoUserId, hasPunchCode: true);
+  }
 
   @override
   Future<String> linkPhone(String installId) async {
@@ -693,7 +782,7 @@ class DemoRepository implements Repository {
   Future<void> unlinkPhone(String uid) => _updateUser(uid, phoneLinked: false);
 
   void _addUser(String name, String email, Role role, String? shopId,
-      {String phone = '', List<String> permissions = const [], bool activated = true}) {
+      {String phone = '', List<String>? shopIds, List<String> permissions = const [], bool activated = true}) {
     _users.add(UserProfile(
       id: _id('compte'),
       name: name,
@@ -702,6 +791,7 @@ class DemoRepository implements Repository {
       role: role,
       shopId: shopId,
       homeShopId: shopId,
+      shopIds: shopIds,
       active: true,
       permissions: permissions,
       activated: activated,
@@ -717,6 +807,9 @@ class DemoRepository implements Repository {
     Role? role,
     Role? viewRole,
     String? Function()? shopId,
+    List<String>? shopIds,
+    String? email,
+    DateTime? noticesSeenAt,
     bool? active,
     List<String>? permissions,
     ({String lastName, String middleName, String firstName, String phone})? profile,
@@ -730,12 +823,14 @@ class DemoRepository implements Repository {
         _users[i] = UserProfile(
           id: u.id,
           name: profile == null ? u.name : '${profile.firstName} ${profile.lastName}',
-          email: u.email,
+          email: email ?? u.email,
           phone: profile?.phone ?? u.phone,
           role: viewRole ?? role ?? u.role,
           realRole: role ?? u.realRole,
           shopId: shop,
           homeShopId: viewRole == null ? shop : u.homeShopId,
+          shopIds: shopIds ?? (shopId == null ? u.shopIds : null),
+          noticesSeenAt: noticesSeenAt ?? u.noticesSeenAt,
           active: active ?? u.active,
           permissions: permissions ?? u.permissions,
           lastName: profile?.lastName ?? u.lastName,
@@ -750,12 +845,18 @@ class DemoRepository implements Repository {
       });
 
   @override
-  Future<void> setUserRole(String uid, Role role, String? shopId) =>
-      _updateUser(uid, role: role, shopId: () => shopRoles.contains(role) ? shopId : null);
+  Future<void> setUserRole(String uid, Role role, List<String> shopIds) =>
+      _updateUser(uid, role: role, shopId: () => shopIds.firstOrNull, shopIds: shopIds);
 
   @override
   Future<void> setView(String uid, Role role, String? shopId) =>
       _updateUser(uid, viewRole: role, shopId: () => shopRoles.contains(role) ? shopId : null);
+
+  @override
+  Future<void> deleteUser(String uid) => _change(() {
+        _users.removeWhere((u) => u.id == uid);
+        _userPhotos.remove(uid);
+      });
 
   @override
   Future<void> setUserActive(String uid, bool active) => _updateUser(uid, active: active);
@@ -809,7 +910,9 @@ class DemoRepository implements Repository {
   @override
   Future<List<TeamMember>> tabletTeam(String tabletId, String secret) async => [
         for (final u in _users)
-          if (u.active && u.isStaff && u.homeShopId == (_me.shopId ?? _tablets[tabletId]?.shopId))
+          // Le compte test y figure aussi, pour essayer son propre code.
+          if (u.id == demoUserId ||
+              (u.active && u.isStaff && u.homeShopId == (_me.shopId ?? _tablets[tabletId]?.shopId)))
             TeamMember(uid: u.id, name: u.name, hasPunchCode: u.hasPunchCode),
       ];
 
@@ -821,6 +924,20 @@ class DemoRepository implements Repository {
 
   @override
   Future<void> saveUserPhoto(String uid, Uint8List photo) => _change(() => _userPhotos[uid] = photo);
+
+  @override
+  Future<String> saveShop({String? id, required String name, required String city}) async {
+    final shopId = id ?? _id('boutique');
+    await _change(() {
+      final i = _shops.indexWhere((s) => s.id == shopId);
+      final old = i < 0 ? null : _shops.removeAt(i);
+      _shops
+        ..add(Shop(
+            id: shopId, name: name, city: city, lat: old?.lat, lng: old?.lng, radius: old?.radius ?? Shop.defaultRadius))
+        ..sort((a, b) => a.name.compareTo(b.name));
+    });
+    return shopId;
+  }
 
   @override
   Future<void> setShopLocation(String shopId, {required double lat, required double lng, required int radius}) =>
@@ -837,7 +954,7 @@ class DemoRepository implements Repository {
     final day = shopDay(p.at);
     final old = _attendance['${p.uid}_$day'];
     final arrival = p.type == PunchType.arrival;
-    final reason = p.method == 'tablet' && p.code != demoPunchCode
+    final reason = p.method == 'tablet' && p.code != (p.uid == demoUserId ? _myPunchCode : demoPunchCode)
         ? 'Code personnel incorrect.'
         : arrival && old?.checkIn != null
             ? 'Arrivée déjà pointée ce jour.'
@@ -987,7 +1104,7 @@ class DemoRepository implements Repository {
       phoneLinked: true,
     ));
     _addUser('Patrick Ilunga', 'gerant@exemple.com', Role.manager, 'kolwezi-centre',
-        permissions: [ManagerPermission.dashboard, ManagerPermission.createProduct, ManagerPermission.attendance]);
+        shopIds: ['kolwezi-centre', 'kolwezi-manika'], permissions: [ManagerPermission.dashboard, ManagerPermission.createProduct, ManagerPermission.attendance]);
     _addUser('Joël Kabeya', 'vendeur@exemple.com', Role.seller, 'kolwezi-centre');
     _addUser('Sarah Kalenga', 'magasin@exemple.com', Role.storekeeper, 'kolwezi-centre');
     _addUser('Grâce Mwamba', 'manika@exemple.com', Role.seller, 'kolwezi-manika');
@@ -1113,6 +1230,41 @@ class DemoRepository implements Repository {
     _addRequest('manager_change', 'kolwezi-centre', 'Patrick Ilunga', 'Nouveau prix : Pneu arrière 3.00-18',
         {'action': 'setPrice', 'permission': ManagerPermission.setPrice, 'productId': 'pneu', 'price': 38.0}, daysAgo(1));
 
+    // Une réduction et une correction de quantité, pour l'écran du propriétaire.
+    final reduced = Sale(
+      id: _id('vente'),
+      type: 'sale',
+      shopId: 'kolwezi-centre',
+      sellerId: '',
+      sellerName: 'Joël Kabeya',
+      lines: const [
+        SaleLine(productId: 'bougie', name: 'Bougie NGK C7HSA', qty: 20, unitPrice: 2.5, listPrice: 3, unitCost: 1.6),
+      ],
+      total: 50,
+      paymentMode: 'cash',
+      status: 'completed',
+      createdAt: daysAgo(0, 10),
+      discountTotal: 10,
+      discountReason: 'Grande quantité',
+    );
+    _sales[reduced.id] = _DemoSale(reduced, cost: 32, pieces: 20);
+    _movements.add((
+      productId: 'chaine',
+      movement: Movement(
+        id: _id('mouvement'),
+        type: 'adjustment',
+        shopId: 'kolwezi-centre',
+        qty: -2,
+        createdAt: daysAgo(1, 17),
+        productId: 'chaine',
+        productName: 'Chaîne de distribution 428H',
+        before: 36,
+        after: 34,
+        reason: 'Inventaire du soir',
+        userName: 'Patrick Ilunga',
+      ),
+    ));
+
     _addDemanded('Carburateur PZ27', 'Moto · Haojue', 2, 'kolwezi-centre', 'Joël Kabeya');
     _addDemanded('Pare-brise tricycle', 'Tricycle · Bajaj RE', 1, 'kananga', 'Dieudonné Tshimanga');
 
@@ -1141,18 +1293,6 @@ class _DemoSale {
 }
 
 bool _within(DateTime d, DateTime from, DateTime to) => !d.isBefore(from) && d.isBefore(to);
-
-Sale _copySale(Sale s, String status) => Sale(
-      id: s.id,
-      type: s.type,
-      shopId: s.shopId,
-      sellerId: s.sellerId,
-      lines: s.lines,
-      total: s.total,
-      paymentMode: s.paymentMode,
-      status: status,
-      createdAt: s.createdAt,
-    );
 
 Product _copyProduct(Product p, {String? id, double? price, double? avgCost, int? totalQty, String? photoUrl}) =>
     Product(
