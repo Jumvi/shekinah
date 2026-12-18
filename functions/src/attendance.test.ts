@@ -55,6 +55,14 @@ test('position : rayon, précision, GPS absent ou simulé', () => {
   assert.deepEqual(a.punchFlags({...base, shop: {}, position: null}), {flags: [], distance: null});
 });
 
+test('refus : hors périmètre, sans GPS ou position simulée ; le reste est seulement signalé', () => {
+  assert.equal(a.punchRefusal([]), null);
+  assert.equal(a.punchRefusal(['clock', 'noPhoto']), null);
+  assert.match(a.punchRefusal(['far'])!, /hors du périmètre/);
+  assert.match(a.punchRefusal(['noGps'])!, /GPS/);
+  assert.match(a.punchRefusal(['far', 'mocked'])!, /simulée/);
+});
+
 test('heure à vérifier et photo manquante', () => {
   const base = {shop: {}, position: null, atMs: 0, method: 'tablet'};
   assert.deepEqual(a.punchFlags({...base, receivedMs: 600_000, hasPhoto: true}).flags, []);

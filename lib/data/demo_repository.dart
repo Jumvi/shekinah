@@ -46,6 +46,7 @@ class DemoRepository implements Repository {
   final _stock = <String, StockLevel>{};
   final _movements = <({String productId, Movement movement})>[];
   final _sales = <String, _DemoSale>{};
+  final _debtPayments = <DebtPayment>[];
   final _expenses = <Expense>[];
   final _requests = <String, AppRequest>{};
   final _charges = <String, FixedCharge>{};
@@ -133,19 +134,44 @@ class DemoRepository implements Repository {
       .toList());
 
   @override
-  Stream<List<Sale>> discountedSales() => _watch(
-      () => _recent(_sales.values.map((s) => s.sale).where((s) => s.discountTotal > 0), (s) => s.createdAt));
+  Stream<List<Sale>> discountedSales({String? shopId}) => _watch(() => _recent(
+      _sales.values.map((s) => s.sale).where((s) => s.discountTotal > 0 && (shopId == null || s.shopId == shopId)),
+      (s) => s.createdAt));
 
   @override
-  Stream<List<Movement>> stockCorrections() => _watch(() =>
-      _recent(_movements.map((m) => m.movement).where((m) => m.type == 'adjustment'), (m) => m.createdAt));
+  Stream<List<Sale>> openDebts(String? shopId) => _watch(() => _sales.values
+      .map((s) => s.sale)
+      .where((s) => s.isOpenDebt && (shopId == null || s.shopId == shopId))
+      .toList()
+    ..sort((a, b) => a.createdAt!.compareTo(b.createdAt!)));
+
+  @override
+  Stream<Sale?> sale(String id) => _watch(() => _sales[id]?.sale);
+
+  @override
+  Stream<List<DebtPayment>> debtPayments(String shopId, String saleId) =>
+      _watch(() => _debtPayments.where((p) => p.saleId == saleId).toList());
+
+  @override
+  Stream<List<DebtPayment>> myDebtPaymentsSince(String shopId, String uid, DateTime since) => _watch(() => _debtPayments
+      .where((p) => p.shopId == shopId && p.sellerId == uid && !p.createdAt!.isBefore(since))
+      .toList());
+
+  @override
+  Stream<List<DebtPayment>> recentDebtPayments({String? shopId}) =>
+      _watch(() => _recent(_debtPayments.where((p) => shopId == null || p.shopId == shopId), (p) => p.createdAt));
+
+  @override
+  Stream<List<Movement>> stockCorrections({String? shopId}) => _watch(() => _recent(
+      _movements.map((m) => m.movement).where((m) => m.type == 'adjustment' && (shopId == null || m.shopId == shopId)),
+      (m) => m.createdAt));
 
   @override
   Stream<List<StockAlert>> stockAlerts() => _watch(() => List.of(_alerts));
 
   @override
-  Stream<List<Expense>> expenses(DateTime from, DateTime to) =>
-      _watch(() => _recent(_expenses.where((e) => _within(e.date!, from, to)), (e) => e.date));
+  Stream<List<Expense>> expenses(DateTime from, DateTime to, {String? shopId}) => _watch(() => _recent(
+      _expenses.where((e) => _within(e.date!, from, to) && (shopId == null || e.shopId == shopId)), (e) => e.date));
 
   // Le compte du mode test n'a rien vendu lui-même : il voit la caisse de la boutique choisie.
   @override
@@ -160,32 +186,37 @@ class DemoRepository implements Repository {
       .toList());
 
   @override
-  Stream<List<AppRequest>> pendingRequests() =>
-      _watch(() => _recent(_requests.values.where((r) => r.status == 'pending'), (r) => r.createdAt));
+  Stream<List<AppRequest>> pendingRequests({String? shopId}) => _watch(() => _recent(
+      _requests.values.where((r) => r.status == 'pending' && (shopId == null || r.shopId == shopId)), (r) => r.createdAt));
 
   @override
   Stream<List<AppRequest>> myRequests(String uid) =>
       _watch(() => _recent(_requests.values.where((r) => r.shopId == _me.shopId), (r) => r.createdAt).take(30).toList());
 
   @override
-  Stream<List<UserProfile>> users() => _watch(() => List.of(_users)..sort((a, b) => a.name.compareTo(b.name)));
+  Stream<List<UserProfile>> users({String? shopId}) => _watch(
+      () => _users.where((u) => shopId == null || u.shopId == shopId).toList()..sort((a, b) => a.name.compareTo(b.name)));
 
   @override
-  Stream<List<FixedCharge>> fixedCharges() =>
-      _watch(() => _charges.values.toList()..sort((a, b) => a.label.compareTo(b.label)));
+  Stream<List<FixedCharge>> fixedCharges({String? shopId}) => _watch(() =>
+      _charges.values.where((c) => shopId == null || c.shopId == shopId).toList()..sort((a, b) => a.label.compareTo(b.label)));
 
   @override
   Stream<List<DemandedProduct>> openDemandedProducts() => _watch(() => _demanded.values.toList());
 
   @override
-  Stream<List<SupplierOrder>> supplierOrders() => _watch(() => _recent(_orders.values, (o) => o.createdAt));
+  Stream<List<SupplierOrder>> supplierOrders({String? shopId}) => _watch(() =>
+      _recent(_orders.values.where((o) => shopId == null || o.destShopIds.contains(shopId)), (o) => o.createdAt));
 
   @override
-  Stream<Map<String, OrderEstimate>> supplierOrderEstimates() => _watch(() => Map.of(_estimates));
+  Stream<Map<String, OrderEstimate>> supplierOrderEstimates({String? shopId}) => _watch(() => {
+        for (final e in _estimates.entries)
+          if (shopId == null || (_orders[e.key]?.destShopIds.contains(shopId) ?? false)) e.key: e.value,
+      });
 
   @override
   Stream<List<SupplierOrder>> pendingOrdersFor(String shopId) =>
-      _watch(() => _orders.values.where((o) => o.destShopId == shopId && o.status == 'sent').toList());
+      _watch(() => _orders.values.where((o) => o.destShopIds.contains(shopId) && !o.isReceivedBy(shopId)).toList());
 
   @override
   Stream<List<Transfer>> incomingTransfers(String shopId) =>
@@ -220,6 +251,24 @@ class DemoRepository implements Repository {
       createdByName: by,
     ));
   }
+
+  @override
+  Future<void> updateExpense(Expense e, {required double amount, required String note}) => _change(() {
+        final i = _expenses.indexWhere((x) => x.id == e.id);
+        _expenses[i] = Expense(
+          id: e.id,
+          amount: amount,
+          category: e.category,
+          shopId: e.shopId,
+          source: e.source,
+          note: note,
+          date: e.date,
+          createdByName: e.createdByName,
+        );
+      });
+
+  @override
+  Future<void> deleteExpense(Expense e) => _change(() => _expenses.removeWhere((x) => x.id == e.id));
 
   @override
   Future<void> setUsdToCdf(double rate) => _change(() => _settings = AppSettings(usdToCdf: rate));
@@ -289,6 +338,9 @@ class DemoRepository implements Repository {
         paymentMode: paymentModeKey(mode),
         status: debt ? 'pending_debt' : 'completed',
         createdAt: DateTime.now(),
+        customerName: customerName ?? '',
+        customerPhone: customerPhone ?? '',
+        dueDate: dueDate,
       );
       if (!debt) return _completeSale(sale);
       _sales[id] = _DemoSale(sale);
@@ -359,27 +411,32 @@ class DemoRepository implements Repository {
   @override
   Future<void> createSupplierOrder({
     required String supplier,
-    required String destShopId,
+    required List<String> destShopIds,
     required List<OrderDraftLine> lines,
     required double fees,
     required double fixedCharges,
     required double stockValue,
     required String uid,
   }) =>
-      _change(() => _addOrder(supplier, destShopId, lines, DateTime.now(),
+      _change(() => _addOrder(supplier, destShopIds, lines, DateTime.now(),
           fees: fees, fixedCharges: fixedCharges, stockValue: stockValue));
 
-  void _addOrder(String supplier, String shopId, List<OrderDraftLine> lines, DateTime date,
+  void _addOrder(String supplier, List<String> shopIds, List<OrderDraftLine> lines, DateTime date,
       {required double fees, required double fixedCharges, required double stockValue, String status = 'sent'}) {
     final id = _id('commande');
     final orderLines = <QtyLine>[];
     for (final l in lines) {
       final productId = l.isNew ? _addProduct(l.product, l.photo) : l.product.id;
-      orderLines.add(QtyLine(productId: productId, name: l.product.name, qty: l.qty, unitCost: l.unitCost));
+      orderLines.add(QtyLine(
+          productId: productId,
+          name: l.product.name,
+          qty: l.qty,
+          unitCost: l.unitCost,
+          byShop: shopIds.length > 1 ? {for (final e in l.byShop.entries) if (e.value > 0) e.key: e.value} : const {}));
       l.demandedIds.forEach(_demanded.remove);
     }
     _orders[id] = SupplierOrder(
-        id: id, supplier: supplier, destShopId: shopId, lines: orderLines, status: status, createdAt: date);
+        id: id, supplier: supplier, destShopIds: shopIds, lines: orderLines, status: status, createdAt: date);
     _estimates[id] = OrderEstimate(
         orderId: id,
         lines: lines.map((l) => l.toEstimate()).toList(),
@@ -399,15 +456,12 @@ class DemoRepository implements Repository {
         for (final l in lines) {
           _move('entry', shopId, l.productId, l.qty.abs(), unitCost: l.unitCost ?? 0);
         }
+        // Même règle que le serveur : reçue quand chaque boutique a réceptionné sa part.
         final o = _orders[supplierOrderId];
         if (o != null) {
-          _orders[o.id] = SupplierOrder(
-              id: o.id,
-              supplier: o.supplier,
-              destShopId: o.destShopId,
-              lines: o.lines,
-              status: 'received',
-              createdAt: o.createdAt);
+          final received = {...o.receivedShopIds, shopId}.toList();
+          final done = o.destShopIds.every(received.contains);
+          _orders[o.id] = o.copyWith(receivedShopIds: received, status: done ? 'received' : o.status);
         }
       });
 
@@ -491,7 +545,50 @@ class DemoRepository implements Repository {
     required double salesMobile,
     required double expensesCash,
     required double counted,
+    double debtCash = 0,
+    double debtMobile = 0,
   }) async {}
+
+  @override
+  Future<void> payDebt({required UserProfile seller, required Sale sale, required double amount, required PaymentMode mode}) =>
+      _change(() => _payDebt(sale.id, seller.id, seller.name, amount, paymentModeKey(mode), DateTime.now()));
+
+  /// Même règle que functions/src/debt.ts : un versement ne dépasse pas ce qui reste à payer.
+  void _payDebt(String saleId, String sellerId, String sellerName, double amount, String mode, DateTime date) {
+    final s = _sales[saleId]!;
+    final debt = s.sale.debt;
+    final value = (amount * 100).round() / 100;
+    final remaining = debt == null ? 0.0 : ((debt.amount - debt.paid) * 100).round() / 100;
+    final reason = !s.sale.isOpenDebt
+        ? 'Cette dette n’est plus ouverte.'
+        : value <= 0
+            ? 'Montant invalide.'
+            : value > remaining + 0.001
+                ? 'Le client ne doit plus que ${usd(remaining)}.'
+                : '';
+    _debtPayments.add(DebtPayment(
+      id: _id('versement'),
+      saleId: saleId,
+      shopId: s.sale.shopId,
+      sellerId: sellerId,
+      sellerName: sellerName,
+      customerName: s.sale.customerName,
+      amount: value,
+      paymentMode: mode,
+      status: reason.isEmpty ? 'applied' : 'rejected',
+      reason: reason,
+      createdAt: date,
+    ));
+    if (reason.isNotEmpty) return;
+    final paid = ((debt!.paid + value) * 100).round() / 100;
+    final settled = paid >= debt.amount - 0.001;
+    _sales[saleId] = _DemoSale(
+      s.sale.copyWith(
+          debt: DebtInfo(amount: debt.amount, paid: paid, status: settled ? 'paid' : 'open', paidAt: settled ? date : null)),
+      cost: s.cost,
+      pieces: s.pieces,
+    );
+  }
 
   @override
   Future<void> saveFixedCharge({
@@ -564,7 +661,7 @@ class DemoRepository implements Repository {
         if (r.type == 'debt') {
           final s = _sales[p['saleId']]!.sale;
           if (approve) {
-            _completeSale(s.copyWith(status: 'completed'));
+            _completeSale(s.copyWith(status: 'completed', debt: DebtInfo(amount: s.total, paid: 0, status: 'open')));
           } else {
             _sales[s.id] = _DemoSale(s.copyWith(status: 'rejected'));
           }
@@ -895,7 +992,8 @@ class DemoRepository implements Repository {
   Stream<PunchResult> punchResult(String id) => _watch(() => _punchResults[id] ?? const PunchResult());
 
   @override
-  Stream<List<AttendanceTablet>> tablets() => _watch(() => _tablets.values.toList());
+  Stream<List<AttendanceTablet>> tablets({String? shopId}) =>
+      _watch(() => _tablets.values.where((t) => shopId == null || t.shopId == shopId).toList());
 
   @override
   Future<void> disableTablet(String id) => _change(() => _tablets.remove(id));
@@ -932,21 +1030,19 @@ class DemoRepository implements Repository {
       final i = _shops.indexWhere((s) => s.id == shopId);
       final old = i < 0 ? null : _shops.removeAt(i);
       _shops
-        ..add(Shop(
-            id: shopId, name: name, city: city, lat: old?.lat, lng: old?.lng, radius: old?.radius ?? Shop.defaultRadius))
+        ..add(old?.copyWith(name: name, city: city) ?? Shop(id: shopId, name: name, city: city))
         ..sort((a, b) => a.name.compareTo(b.name));
     });
     return shopId;
   }
 
   @override
-  Future<void> setShopLocation(String shopId, {required double lat, required double lng, required int radius}) =>
-      _change(() {
-        final i = _shops.indexWhere((s) => s.id == shopId);
-        _shops[i] = Shop(id: shopId, name: _shops[i].name, city: _shops[i].city, lat: lat, lng: lng, radius: radius);
+  Future<void> setShopLocation(Shop shop) => _change(() {
+        final i = _shops.indexWhere((s) => s.id == shop.id);
+        _shops[i] = shop.copyWith(name: _shops[i].name);
       });
 
-  /// Mêmes règles que onPunchCreated, sans les signatures ni la distance.
+  /// Mêmes règles que onPunchCreated, sans les signatures.
   @override
   String declarePunch(Punch p, {required String by, Uint8List? photo, void Function(Object error)? onError}) {
     final id = _id('pointage');
@@ -960,7 +1056,7 @@ class DemoRepository implements Repository {
             ? 'Arrivée déjà pointée ce jour.'
             : !arrival && old?.checkOut != null
                 ? 'Départ déjà pointé ce jour.'
-                : null;
+                : positionRefusal(_shops.where((s) => s.id == p.shopId).firstOrNull, p.position);
     final flags = [if (p.position == null) 'noGps', if (p.method == 'tablet' && photo == null) 'noPhoto'];
     _change(() {
       if (photo != null) _punchPhotos[id] = photo;
@@ -1086,7 +1182,16 @@ class DemoRepository implements Repository {
 
     _shops.addAll(const [
       Shop(id: 'kananga', name: 'Kananga', city: 'Kananga'),
-      Shop(id: 'kolwezi-centre', name: 'Kolwezi Centre', city: 'Kolwezi', lat: -10.7167, lng: 25.4667),
+      Shop(
+          id: 'kolwezi-centre',
+          name: 'Kolwezi Centre',
+          city: 'Kolwezi',
+          commune: 'Dilala',
+          quartier: 'Centre-ville',
+          avenue: 'Lumumba',
+          numero: '12',
+          lat: -10.7167,
+          lng: 25.4667),
       Shop(id: 'kolwezi-manika', name: 'Kolwezi Manika', city: 'Kolwezi'),
     ]);
 
@@ -1223,8 +1328,29 @@ class DemoRepository implements Repository {
       paymentMode: 'debt',
       status: 'pending_debt',
       createdAt: daysAgo(0, 11),
+      customerName: 'Garage Mutombo',
     );
     _sales[debt.id] = _DemoSale(debt);
+
+    // Une dette déjà confirmée, en retard, avec un premier versement : à encaisser dans « Dettes clients ».
+    final openDebt = Sale(
+      id: _id('vente'),
+      type: 'sale',
+      shopId: 'kolwezi-centre',
+      sellerId: '',
+      sellerName: 'Joël Kabeya',
+      lines: const [SaleLine(productId: 'pneu', name: 'Pneu arrière 3.00-18', qty: 2, unitPrice: 35, unitCost: 26)],
+      total: 70,
+      paymentMode: 'debt',
+      status: 'completed',
+      createdAt: daysAgo(9, 14),
+      customerName: 'Moto-taxi Kasongo',
+      customerPhone: '0991234567',
+      dueDate: daysAgo(2),
+      debt: const DebtInfo(amount: 70, paid: 0, status: 'open'),
+    );
+    _sales[openDebt.id] = _DemoSale(openDebt, cost: 52, pieces: 2);
+    _payDebt(openDebt.id, '', 'Joël Kabeya', 20, 'cash', daysAgo(5, 16));
     _addRequest('debt', 'kolwezi-centre', 'Joël Kabeya', 'Garage Mutombo · ${usd(64)}',
         {'saleId': debt.id, 'amount': 64.0, 'customer': {'name': 'Garage Mutombo', 'phone': ''}}, daysAgo(0, 11));
     _addRequest('manager_change', 'kolwezi-centre', 'Patrick Ilunga', 'Nouveau prix : Pneu arrière 3.00-18',
@@ -1274,10 +1400,15 @@ class DemoRepository implements Repository {
         OrderDraftLine(product: _products[id]!, qty: qty, unitCost: _products[id]!.avgCost);
     final charges = _charges.values.fold<double>(0, (s, c) => s + c.amount);
     final value = stockValueOf(_products.values, qtyByProductOf(_stock.values));
-    _addOrder('Katanga Moto Pièces', 'kolwezi-centre', [draft('pneu', 20), draft('cable', 30)], daysAgo(2),
+    _addOrder('Katanga Moto Pièces', ['kolwezi-centre'], [draft('pneu', 20), draft('cable', 30)], daysAgo(2),
         fees: 45, fixedCharges: charges, stockValue: value);
-    _addOrder('Lubumbashi Import', 'kananga', [draft('filtre-huile', 40)], daysAgo(12),
+    _addOrder('Lubumbashi Import', ['kananga'], [draft('filtre-huile', 40)], daysAgo(12),
         fees: 0, fixedCharges: charges, stockValue: value, status: 'received');
+    // Une commande répartie : chaque boutique réceptionne sa part.
+    _addOrder('Kinshasa Pièces Auto', ['kolwezi-centre', 'kolwezi-manika', 'kananga'], [
+      draft('bougie', 0).withSplit({'kolwezi-centre': 6, 'kolwezi-manika': 4, 'kananga': 2}),
+      draft('filtre-air', 0).withSplit({'kolwezi-centre': 3, 'kananga': 2}),
+    ], daysAgo(1), fees: 30, fixedCharges: charges, stockValue: value);
     _addTransfer('kolwezi-manika', 'kolwezi-centre', [line('cable', 5)], daysAgo(1));
 
     _computeAlerts(now);

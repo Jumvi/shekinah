@@ -5,6 +5,8 @@ import 'package:gestion_boutiques/app/app_root.dart';
 import 'package:gestion_boutiques/app/router.dart';
 import 'package:gestion_boutiques/core/period.dart';
 import 'package:gestion_boutiques/core/discount.dart';
+import 'package:gestion_boutiques/core/format.dart';
+import 'package:gestion_boutiques/core/widgets.dart';
 import 'package:gestion_boutiques/data/demo_repository.dart';
 import 'package:gestion_boutiques/data/providers.dart';
 import 'package:gestion_boutiques/features/seller/pos_screens.dart';
@@ -70,6 +72,42 @@ void main() {
       final request = (await r.pendingRequests().first).firstWhere((x) => x.shopId == 'kananga');
       await r.decideRequest(request.id, approve: true);
       expect(await qty('pneu'), stock - 2);
+    });
+
+    test('une dette confirmée se retrouve et se rembourse en plusieurs fois', () async {
+      const other = UserProfile(
+          id: 'autre', name: 'Autre', email: '', phone: '', role: Role.seller, shopId: 'kananga', active: true, permissions: []);
+      await r.createSale(
+          seller: seller, lines: [line], mode: PaymentMode.debt, customerName: 'Garage Ilunga', customerPhone: '0812345678');
+      expect(await r.openDebts('kananga').first, isEmpty);
+      final request = (await r.pendingRequests().first).firstWhere((x) => x.shopId == 'kananga');
+      await r.decideRequest(request.id, approve: true);
+
+      // Un autre vendeur de la boutique la retrouve ; une autre boutique ne la voit pas.
+      final debt = (await r.openDebts('kananga').first).single;
+      expect(debt.customerName, 'Garage Ilunga');
+      expect(debt.debt!.remaining, 70);
+      expect((await r.openDebts('kolwezi-manika').first).where((s) => s.id == debt.id), isEmpty);
+
+      await r.payDebt(seller: other, sale: debt, amount: 20, mode: PaymentMode.cash);
+      expect((await r.sale(debt.id).first)!.debt!.remaining, 50);
+      await r.payDebt(seller: other, sale: debt, amount: 60, mode: PaymentMode.cash);
+      expect((await r.debtPayments('kananga', debt.id).first).last.isRejected, isTrue);
+      await r.payDebt(seller: other, sale: debt, amount: 50, mode: PaymentMode.mobileMoney);
+
+      final settled = (await r.sale(debt.id).first)!;
+      expect(settled.debt!.status, 'paid');
+      expect(settled.debt!.remaining, 0);
+      expect(await r.openDebts('kananga').first, isEmpty);
+      final today = await r.myDebtPaymentsSince('kananga', 'autre', DateTime.now().subtract(const Duration(hours: 1))).first;
+      expect(today.where((p) => !p.isRejected).map((p) => p.amount), [20, 50]);
+    });
+
+    test('le jeu d’essai a une dette ouverte, en retard, déjà entamée', () async {
+      final debt = (await r.openDebts('kolwezi-centre').first).single;
+      expect(debt.isOverdue, isTrue);
+      expect(debt.debt!.paid, 20);
+      expect((await r.debtPayments('kolwezi-centre', debt.id).first).single.amount, 20);
     });
 
     test('une réduction parvient au propriétaire et garde le bénéfice juste', () async {
@@ -210,11 +248,33 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
 
-      // Gérant : corrige sa boutique seulement, sans voir le coût.
+      // Vendeur : retrouve la dette d'un client et encaisse une partie.
+      await open('/seller/menu');
+      await tap(find.text('Dettes clients'));
+      expect(find.text('En retard'), findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextField, 'Nom ou téléphone du client'), 'inconnu');
+      await tester.pumpAndSettle();
+      expect(find.text('Moto-taxi Kasongo'), findsNothing);
+      await tester.enterText(find.widgetWithText(TextField, 'Nom ou téléphone du client'), 'kasongo');
+      await tester.pumpAndSettle();
+      await tap(find.text('Moto-taxi Kasongo'));
+      expect(find.widgetWithText(TextField, '50'), findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextField, 'Montant reçu du client'), '30');
+      await tester.pumpAndSettle();
+      await tap(find.text('Encaisser'));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      // 70 $ : 20 versés au départ, puis 30 : il reste 20.
+      expect(find.widgetWithText(ValueRow, usd(50)), findsOneWidget);
+      expect(find.widgetWithText(ValueRow, usd(20)), findsOneWidget);
+      await open('/seller/cash');
+      expect(find.text('Dettes encaissées (espèces)'), findsOneWidget);
+
+      // Gérant (super admin en vue gérant : toutes les autorisations) : corrige sa boutique seulement.
       await demo.setView(demoUserId, Role.manager, 'kolwezi-centre');
       await tester.pumpAndSettle();
       await open('/stock/product/piston');
-      expect(find.text('Coût de revient'), findsNothing);
+      expect(find.text('Coût de revient'), findsOneWidget);
       expect(find.text('Ajouter une photo'), findsOneWidget);
       expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
       await tap(find.byIcon(Icons.edit_outlined));
@@ -232,11 +292,14 @@ void main() {
       // Propriétaire : tout est là, puis le compteur revient à zéro.
       await demo.setView(demoUserId, Role.owner, null);
       await tester.pumpAndSettle();
-      expect(container.read(newNoticesProvider), 4);
+      // Réduction, correction, réduction et correction du jeu d'essai, deux versements de dette.
+      expect(container.read(newNoticesProvider), 6);
       await open('/owner/notices');
       expect(find.text('Motif : Client fidèle'), findsOneWidget);
       await tap(find.text('Corrections de stock'));
       expect(find.text('Motif : Inventaire test'), findsOneWidget);
+      await tap(find.text('Remboursements'));
+      expect(find.text('Dette remboursée : Moto-taxi Kasongo'), findsNWidgets(2));
       expect(container.read(newNoticesProvider), 0);
     });
   }

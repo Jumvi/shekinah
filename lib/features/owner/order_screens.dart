@@ -11,6 +11,7 @@ import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
 import 'stock_screens.dart';
+import '../../core/area.dart';
 
 Color _profitColor(double value) => value < 0 ? AppColors.danger : AppColors.success;
 
@@ -32,7 +33,8 @@ class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
   /// Clé : l'identifiant du produit, ou une clé provisoire pour un nouveau produit.
   final Map<String, OrderDraftLine> lines = {};
   int _newCount = 0;
-  String? destShopId;
+  /// Boutiques qui reçoivent la commande, dans l'ordre où elles ont été choisies.
+  final List<String> destShopIds = [];
   bool prefilled = false;
   bool busy = false;
 
@@ -64,10 +66,10 @@ class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
     setState(() {
       final existing = lines[p.id];
       if (demand == null) {
-        lines[p.id] = existing ?? _lineFor(p, 5);
+        lines[p.id] = existing ?? _fit(_lineFor(p, 5));
         return;
       }
-      final line = existing == null ? _lineFor(p, demand.qty) : existing.copyWith(qty: existing.qty + demand.qty);
+      final line = existing == null ? _fit(_lineFor(p, demand.qty)) : _addQty(existing, demand.qty, demand.shopId);
       lines[p.id] = line.copyWith(demandedIds: {...line.demandedIds, demand.id});
     });
   }
@@ -84,7 +86,7 @@ class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
     final line = await Navigator.of(context)
         .push<OrderDraftLine>(MaterialPageRoute(builder: (_) => ProductFormScreen.forOrder(draft: draft)));
     if (line == null || !mounted) return;
-    setState(() => lines[key ?? 'nouveau-${_newCount++}'] = line);
+    setState(() => lines[key ?? 'nouveau-${_newCount++}'] = _fit(line));
   }
 
   Future<void> _addDemand(DemandedProduct d) async {
@@ -112,13 +114,45 @@ class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
     await (isNew ? _editNewProduct(demand: d) : _addFromCatalog(demand: d));
   }
 
+  /// Avec plusieurs boutiques, chaque ligne garde sa quantité par boutique ; avec une seule, tout y va.
+  void _toggleShop(String shopId) {
+    setState(() {
+      final wasSplit = destShopIds.length > 1;
+      if (!destShopIds.remove(shopId)) destShopIds.add(shopId);
+      for (final e in lines.entries.toList()) {
+        final l = e.value;
+        if (destShopIds.length <= 1) {
+          lines[e.key] = l.copyWith(byShop: const {});
+        } else if (!wasSplit) {
+          // On passe à plusieurs boutiques : la quantité déjà prévue va à la première.
+          lines[e.key] = l.withSplit({for (final s in destShopIds) s: s == destShopIds.first ? l.qty : 0});
+        } else {
+          lines[e.key] = l.withSplit({for (final s in destShopIds) s: l.byShop[s] ?? 0});
+        }
+      }
+    });
+  }
+
+  /// Une ligne ajoutée à une commande répartie va d'abord à la première boutique.
+  OrderDraftLine _fit(OrderDraftLine l) =>
+      destShopIds.length > 1 && l.byShop.isEmpty
+          ? l.withSplit({for (final s in destShopIds) s: s == destShopIds.first ? l.qty : 0})
+          : l;
+
+  /// Une demande de client ajoute sa quantité à la boutique qui l'a notée, si elle reçoit la commande.
+  OrderDraftLine _addQty(OrderDraftLine l, int qty, String shopId) {
+    if (destShopIds.length <= 1) return l.copyWith(qty: l.qty + qty);
+    final target = destShopIds.contains(shopId) ? shopId : destShopIds.first;
+    return l.withSplit({...l.byShop, target: (l.byShop[target] ?? 0) + qty});
+  }
+
   Future<void> _send(double fees, double fixedCharges, double stockValue) async {
     setState(() => busy = true);
     final ok = await runAction(
       context,
       () => ref.read(repositoryProvider).createSupplierOrder(
             supplier: _supplier.text.trim(),
-            destShopId: destShopId!,
+            destShopIds: List.of(destShopIds),
             lines: lines.values.toList(),
             fees: fees,
             fixedCharges: fixedCharges,
@@ -129,7 +163,7 @@ class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
     );
     if (!mounted) return;
     setState(() => busy = false);
-    if (ok) context.go('/owner/orders');
+    if (ok) context.go('${areaOf(context)}/orders');
   }
 
   @override
@@ -139,7 +173,13 @@ class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
     final stock = ref.watch(stockProvider(null));
     final charges = ref.watch(fixedChargesProvider);
     final demanded = ref.watch(openDemandedProvider).valueOrNull ?? const <DemandedProduct>[];
-    final shops = ref.watch(shopsProvider).valueOrNull ?? const <Shop>[];
+    final me = ref.watch(meProvider);
+    // Un gérant commande pour sa seule boutique.
+    final shops = [
+      for (final s in ref.watch(shopsProvider).valueOrNull ?? const <Shop>[])
+        if (me.role != Role.manager || s.id == me.shopId) s,
+    ];
+    if (me.role == Role.manager && destShopIds.isEmpty && me.shopId != null) destShopIds.add(me.shopId!);
     final names = ref.watch(shopNamesProvider);
 
     final byId = products.hasValue ? {for (final p in products.value!) p.id: p} : null;
@@ -153,6 +193,7 @@ class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
     final served = {for (final l in lines.values) ...l.demandedIds};
     final waiting = demanded.where((d) => !served.contains(d.id)).toList();
     final missing = lines.values.where((l) => !l.hasCost).length;
+    final unsplit = lines.values.where((l) => l.qty <= 0).length;
 
     final feesText = _fees.text.trim();
     final fees = feesText.isEmpty ? 0.0 : parseAmount(feesText);
@@ -180,11 +221,15 @@ class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
           _DraftLineCard(
             key: ValueKey(e.key),
             line: e.value,
+            shops: destShopIds.length > 1 ? destShopIds : const [],
+            shopNames: names,
             onChanged: (l) => setState(() => lines[e.key] = l),
             onRemove: () => setState(() => lines.remove(e.key)),
             onEdit: e.value.isNew
                 ? () => _editNewProduct(key: e.key)
-                : () => showSetPriceDialog(context, ref, e.value.product),
+                : me.can(ManagerPermission.setPrice)
+                    ? () => showSetPriceDialog(context, ref, e.value.product)
+                    : () {},
           ),
         Wrap(spacing: 12, runSpacing: 12, children: [
           OutlinedButton.icon(
@@ -216,12 +261,18 @@ class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
         ],
         const SectionTitle('Livraison'),
         TextField(controller: _supplier, decoration: const InputDecoration(labelText: 'Fournisseur')),
-        DropdownButtonFormField<String>(
-          value: destShopId,
-          decoration: const InputDecoration(labelText: 'Boutique de destination'),
-          items: [for (final s in shops) DropdownMenuItem(value: s.id, child: Text(s.name))],
-          onChanged: (v) => setState(() => destShopId = v),
-        ),
+        const Text('Boutiques de destination', style: TextStyle(color: AppColors.muted, fontSize: 13)),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final s in shops)
+            FilterChip(
+              label: Text(s.name),
+              selected: destShopIds.contains(s.id),
+              onSelected: (_) => _toggleShop(s.id),
+            ),
+        ]),
+        if (destShopIds.length > 1)
+          const InfoNote(text: 'Indiquez sur chaque produit la quantité pour chaque boutique. '
+              'Chaque boutique réceptionne sa part ; la commande est reçue quand toutes l’ont fait.'),
         TextField(
           controller: _fees,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -251,9 +302,16 @@ class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
                 : '$missing produits n’ont pas de prix d’achat : ils ne sont pas comptés. Indiquez-les pour envoyer la commande.',
             tone: Tone.warning,
           ),
-        const InfoNote(text: 'À la réception, le magasinier valide l’entrée de stock dans la boutique de destination.'),
+        if (unsplit > 0)
+          InfoNote(
+            text: unsplit == 1
+                ? 'Un produit n’a aucune quantité : répartissez-le entre les boutiques ou retirez-le.'
+                : '$unsplit produits n’ont aucune quantité : répartissez-les entre les boutiques ou retirez-les.',
+            tone: Tone.warning,
+          ),
+        const InfoNote(text: 'À la réception, chaque boutique valide son entrée de stock.'),
         FilledButton(
-          onPressed: busy || !ready || failed || !feesOk || destShopId == null || lines.isEmpty || missing > 0
+          onPressed: busy || !ready || failed || !feesOk || destShopIds.isEmpty || lines.isEmpty || missing > 0 || unsplit > 0
               ? null
               : () => _send(fees, fixedCharges, stockValue),
           child: const Text('Envoyer la commande'),
@@ -264,10 +322,21 @@ class _SupplierOrderScreenState extends ConsumerState<SupplierOrderScreen> {
 }
 
 class _DraftLineCard extends StatelessWidget {
-  const _DraftLineCard(
-      {super.key, required this.line, required this.onChanged, required this.onRemove, required this.onEdit});
+  const _DraftLineCard({
+    super.key,
+    required this.line,
+    required this.onChanged,
+    required this.onRemove,
+    required this.onEdit,
+    this.shops = const [],
+    this.shopNames = const {},
+  });
 
   final OrderDraftLine line;
+
+  /// Boutiques entre lesquelles la ligne est répartie ; vide si une seule boutique reçoit tout.
+  final List<String> shops;
+  final Map<String, String> shopNames;
   final ValueChanged<OrderDraftLine> onChanged;
   final VoidCallback onRemove;
 
@@ -287,23 +356,51 @@ class _DraftLineCard extends StatelessWidget {
               if (line.isNew) const Tag('Nouveau'),
             ]),
           ),
-          IconButton(
-            tooltip: 'Moins',
-            onPressed: () => line.qty <= 1 ? onRemove() : onChanged(line.copyWith(qty: line.qty - 1)),
-            icon: const Icon(Icons.remove_circle_outline),
-          ),
-          Text('${line.qty}', style: const TextStyle(fontWeight: FontWeight.w700)),
-          IconButton(
-            tooltip: 'Plus',
-            onPressed: () => onChanged(line.copyWith(qty: line.qty + 1)),
-            icon: const Icon(Icons.add_circle_outline),
-          ),
+          if (shops.isEmpty) ...[
+            IconButton(
+              tooltip: 'Moins',
+              onPressed: () => line.qty <= 1 ? onRemove() : onChanged(line.copyWith(qty: line.qty - 1)),
+              icon: const Icon(Icons.remove_circle_outline),
+            ),
+            Text('${line.qty}', style: const TextStyle(fontWeight: FontWeight.w700)),
+            IconButton(
+              tooltip: 'Plus',
+              onPressed: () => onChanged(line.copyWith(qty: line.qty + 1)),
+              icon: const Icon(Icons.add_circle_outline),
+            ),
+          ] else
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Text('Total ${line.qty}', style: const TextStyle(fontWeight: FontWeight.w700)),
+            ),
           IconButton(
             tooltip: 'Retirer de la commande',
             onPressed: onRemove,
             icon: const Icon(Icons.close, color: AppColors.muted),
           ),
         ]),
+        for (final shop in shops)
+          Row(children: [
+            Expanded(child: Text(shopNames[shop] ?? shop, style: const TextStyle(color: AppColors.muted))),
+            IconButton(
+              tooltip: 'Moins pour ${shopNames[shop] ?? shop}',
+              visualDensity: VisualDensity.compact,
+              onPressed: (line.byShop[shop] ?? 0) <= 0
+                  ? null
+                  : () => onChanged(line.withSplit({...line.byShop, shop: line.byShop[shop]! - 1})),
+              icon: const Icon(Icons.remove_circle_outline),
+            ),
+            SizedBox(
+              width: 28,
+              child: Text('${line.byShop[shop] ?? 0}', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w700)),
+            ),
+            IconButton(
+              tooltip: 'Plus pour ${shopNames[shop] ?? shop}',
+              visualDensity: VisualDensity.compact,
+              onPressed: () => onChanged(line.withSplit({...line.byShop, shop: (line.byShop[shop] ?? 0) + 1})),
+              icon: const Icon(Icons.add_circle_outline),
+            ),
+          ]),
         Padding(
           padding: const EdgeInsets.only(top: 6, right: 8),
           child: Wrap(spacing: 16, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
@@ -384,8 +481,13 @@ OrderProfit _profitOf(OrderEstimate e) =>
 
 String _supplierOf(SupplierOrder o) => o.supplier.isEmpty ? 'Fournisseur non précisé' : o.supplier;
 
-Widget _statusTag(SupplierOrder o) =>
-    Tag(o.status == 'received' ? 'Reçue' : 'En cours', tone: o.status == 'received' ? Tone.success : Tone.warning);
+Widget _statusTag(SupplierOrder o) {
+  if (o.isReceived) return const Tag('Reçue', tone: Tone.success);
+  final done = o.destShopIds.length - o.pendingShopIds.length;
+  return Tag(done > 0 ? 'Reçue $done/${o.destShopIds.length}' : 'En cours', tone: Tone.warning);
+}
+
+String _shopsOf(SupplierOrder o, Map<String, String> names) => o.destShopIds.map((s) => names[s] ?? s).join(', ');
 
 class SupplierOrdersListScreen extends ConsumerWidget {
   const SupplierOrdersListScreen({super.key});
@@ -413,7 +515,7 @@ class SupplierOrdersListScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: appBar('Commandes fournisseurs', actions: [
-        IconButton(tooltip: 'Nouvelle commande', icon: const Icon(Icons.add), onPressed: () => context.push('/owner/stock/order')),
+        IconButton(tooltip: 'Nouvelle commande', icon: const Icon(Icons.add), onPressed: () => context.push('${areaOf(context)}/stock/order')),
       ]),
       body: AsyncView(
         value: orders,
@@ -421,13 +523,13 @@ class SupplierOrdersListScreen extends ConsumerWidget {
           if (list.isEmpty) const EmptyState('Aucune commande pour l’instant.'),
           for (final o in list)
             AppCard(
-              onTap: () => context.push('/owner/orders/${o.id}'),
+              onTap: () => context.push('${areaOf(context)}/orders/${o.id}'),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
                   Expanded(child: Text(_supplierOf(o), style: const TextStyle(fontWeight: FontWeight.w700))),
                   _statusTag(o),
                 ]),
-                Text('${names[o.destShopId] ?? ''} · ${day(o.createdAt)}', style: const TextStyle(color: AppColors.muted, fontSize: 12)),
+                Text('${_shopsOf(o, names)} · ${day(o.createdAt)}', style: const TextStyle(color: AppColors.muted, fontSize: 12)),
                 const SizedBox(height: 6),
                 Text(o.lines.map((l) => '${l.name} × ${l.qty}').join(' · ')),
                 const Divider(height: 18),
@@ -454,7 +556,7 @@ class SupplierOrderDetailScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: appBar(order == null ? 'Commande' : _supplierOf(order),
-          subtitle: order == null ? null : '${names[order.destShopId] ?? ''} · ${day(order.createdAt)}'),
+          subtitle: order == null ? null : '${_shopsOf(order, names)} · ${day(order.createdAt)}'),
       body: AsyncView(
         value: orders,
         builder: (_) {
@@ -465,6 +567,34 @@ class SupplierOrderDetailScreen extends ConsumerWidget {
               final e = all[orderId];
               return PageBody(maxWidth: 760, children: [
                 Align(alignment: Alignment.centerLeft, child: _statusTag(order)),
+                const SectionTitle('Réception par boutique'),
+                for (final shop in order.destShopIds)
+                  AppCard(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      Row(children: [
+                        Expanded(
+                          child: Text(names[shop] ?? shop, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        ),
+                        order.isReceivedBy(shop)
+                            ? const Tag('Reçue', tone: Tone.success)
+                            : const Tag('À réceptionner', tone: Tone.warning),
+                      ]),
+                      Text(order.linesFor(shop).map((l) => '${l.name} × ${l.qty}').join(' · '),
+                          style: const TextStyle(color: AppColors.muted, fontSize: 13)),
+                      if (!order.isReceivedBy(shop)) ...[
+                        const SizedBox(height: 8),
+                        FilledButton.icon(
+                          icon: const Icon(Icons.move_to_inbox_outlined),
+                          label: const Text('Marquer comme reçue'),
+                          onPressed: () => context.push('${areaOf(context)}/orders/${order.id}/receive/$shop'),
+                        ),
+                      ],
+                    ]),
+                  ),
+                if (!order.isReceived)
+                  const InfoNote(
+                      text: '« Marquer comme reçue » ouvre l’entrée de stock déjà remplie : corrigez les quantités '
+                          'ou les prix si la facture diffère, puis validez. Le stock de la boutique est mis à jour.'),
                 const SectionTitle('Bénéfice de la commande'),
                 if (e == null)
                   const InfoNote(

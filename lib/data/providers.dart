@@ -87,11 +87,17 @@ final stockAlertsProvider = StreamProvider<List<StockAlert>>((ref) => ref.watch(
 final openDemandedProvider =
     StreamProvider<List<DemandedProduct>>((ref) => ref.watch(repositoryProvider).openDemandedProducts());
 
-final supplierOrdersProvider =
-    StreamProvider<List<SupplierOrder>>((ref) => ref.watch(repositoryProvider).supplierOrders());
+/// Boutique lue par un gérant (la sienne, ouverte) ; null pour le propriétaire, qui voit tout.
+final managedShopProvider = Provider<String?>((ref) {
+  final me = ref.watch(meProvider);
+  return me.role == Role.manager ? me.shopId ?? '' : null;
+});
 
-final supplierOrderEstimatesProvider =
-    StreamProvider<Map<String, OrderEstimate>>((ref) => ref.watch(repositoryProvider).supplierOrderEstimates());
+final supplierOrdersProvider = StreamProvider<List<SupplierOrder>>(
+    (ref) => ref.watch(repositoryProvider).supplierOrders(shopId: ref.watch(managedShopProvider)));
+
+final supplierOrderEstimatesProvider = StreamProvider<Map<String, OrderEstimate>>(
+    (ref) => ref.watch(repositoryProvider).supplierOrderEstimates(shopId: ref.watch(managedShopProvider)));
 
 final pendingOrdersForShopProvider = StreamProvider.family<List<SupplierOrder>, String>(
     (ref, shopId) => ref.watch(repositoryProvider).pendingOrdersFor(shopId));
@@ -115,23 +121,48 @@ final profitReportProvider = FutureProvider.autoDispose.family<ProfitReport, Rep
     (ref, q) => ref.watch(repositoryProvider).profitReport(from: q.from, to: q.to, shopId: q.shopId));
 
 final expensesProvider = StreamProvider.family<List<Expense>, Period>(
-    (ref, p) => ref.watch(repositoryProvider).expenses(p.start, p.end));
+    (ref, p) => ref.watch(repositoryProvider).expenses(p.start, p.end, shopId: ref.watch(managedShopProvider)));
 
-final pendingRequestsProvider =
-    StreamProvider<List<AppRequest>>((ref) => ref.watch(repositoryProvider).pendingRequests());
+final pendingRequestsProvider = StreamProvider<List<AppRequest>>(
+    (ref) => ref.watch(repositoryProvider).pendingRequests(shopId: ref.watch(managedShopProvider)));
 
-final discountedSalesProvider = StreamProvider<List<Sale>>((ref) => ref.watch(repositoryProvider).discountedSales());
+final discountedSalesProvider = StreamProvider<List<Sale>>(
+    (ref) => ref.watch(repositoryProvider).discountedSales(shopId: ref.watch(managedShopProvider)));
 
-final stockCorrectionsProvider =
-    StreamProvider<List<Movement>>((ref) => ref.watch(repositoryProvider).stockCorrections());
+final stockCorrectionsProvider = StreamProvider<List<Movement>>(
+    (ref) => ref.watch(repositoryProvider).stockCorrections(shopId: ref.watch(managedShopProvider)));
 
-/// Réductions et corrections que le propriétaire n'a pas encore vues.
+final recentDebtPaymentsProvider = StreamProvider<List<DebtPayment>>(
+    (ref) => ref.watch(repositoryProvider).recentDebtPayments(shopId: ref.watch(managedShopProvider)));
+
+/// Réductions, corrections et remboursements que le propriétaire n'a pas encore vus.
 final newNoticesProvider = Provider<int>((ref) {
   final seen = ref.watch(meProvider.select((me) => me.noticesSeenAt));
   bool isNew(DateTime? d) => d != null && (seen == null || d.isAfter(seen));
   final sales = ref.watch(discountedSalesProvider).valueOrNull ?? const <Sale>[];
   final corrections = ref.watch(stockCorrectionsProvider).valueOrNull ?? const <Movement>[];
-  return sales.where((s) => isNew(s.createdAt)).length + corrections.where((m) => isNew(m.createdAt)).length;
+  final payments = ref.watch(recentDebtPaymentsProvider).valueOrNull ?? const <DebtPayment>[];
+  return sales.where((s) => isNew(s.createdAt)).length +
+      corrections.where((m) => isNew(m.createdAt)).length +
+      payments.where((p) => isNew(p.createdAt)).length;
+});
+
+// ---------------------------------------------------------------- dettes clients
+
+/// Dettes ouvertes : celles de sa boutique pour l'équipe, toutes pour le propriétaire.
+final openDebtsProvider = StreamProvider<List<Sale>>((ref) {
+  final me = ref.watch(meProvider);
+  return ref.watch(repositoryProvider).openDebts(me.isOwner ? null : me.shopId ?? '');
+});
+
+final saleProvider = StreamProvider.autoDispose.family<Sale?, String>((ref, id) => ref.watch(repositoryProvider).sale(id));
+
+final debtPaymentsProvider = StreamProvider.autoDispose.family<List<DebtPayment>, ({String shopId, String saleId})>(
+    (ref, q) => ref.watch(repositoryProvider).debtPayments(q.shopId, q.saleId));
+
+final myDebtPaymentsTodayProvider = StreamProvider<List<DebtPayment>>((ref) {
+  final me = ref.watch(meProvider);
+  return ref.watch(repositoryProvider).myDebtPaymentsSince(me.shopId ?? '', me.id, startOfToday());
 });
 
 final myRequestsProvider = StreamProvider<List<AppRequest>>((ref) {
@@ -139,9 +170,15 @@ final myRequestsProvider = StreamProvider<List<AppRequest>>((ref) {
   return ref.watch(repositoryProvider).myRequests(me.id);
 });
 
-final usersProvider = StreamProvider<List<UserProfile>>((ref) => ref.watch(repositoryProvider).users());
+final usersProvider = StreamProvider<List<UserProfile>>(
+    (ref) => ref.watch(repositoryProvider).users(shopId: ref.watch(managedShopProvider)));
 
-final fixedChargesProvider = StreamProvider<List<FixedCharge>>((ref) => ref.watch(repositoryProvider).fixedCharges());
+/// Un gérant qui prépare des commandes lit toutes les charges (bénéfice prévu) ; sinon celles de sa boutique.
+final fixedChargesProvider = StreamProvider<List<FixedCharge>>((ref) {
+  final me = ref.watch(meProvider);
+  final shop = ref.watch(managedShopProvider);
+  return ref.watch(repositoryProvider).fixedCharges(shopId: me.can(ManagerPermission.orders) ? null : shop);
+});
 
 // ---------------------------------------------------------------- caisse du jour
 
@@ -189,7 +226,8 @@ final rejectedPunchesProvider = StreamProvider.autoDispose<List<RejectedPunch>>(
       );
 });
 
-final tabletsProvider = StreamProvider.autoDispose<List<AttendanceTablet>>((ref) => ref.watch(repositoryProvider).tablets());
+final tabletsProvider = StreamProvider.autoDispose<List<AttendanceTablet>>(
+    (ref) => ref.watch(repositoryProvider).tablets(shopId: ref.watch(managedShopProvider)));
 
 /// Enregistrement de cet appareil comme tablette de pointage, s'il existe.
 final thisTabletProvider = FutureProvider<TabletRegistration?>((ref) => ref.watch(punchDeviceProvider).tablet());

@@ -10,6 +10,8 @@ import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
 import '../owner/dashboard_screen.dart' show DashboardView;
+import '../owner/shop_location_screen.dart';
+import '../owner/admin_screens.dart' show editUsdRate;
 
 // ---------------------------------------------------------------------------
 // Accueil du gérant et du magasinier
@@ -39,33 +41,60 @@ class StockHomeScreen extends ConsumerWidget {
           ]),
         );
 
+    // Fonctions ouvertes par le propriétaire (voir ManagerPermission), sur la boutique ouverte.
+    Widget link(String permission, String title, String subtitle, IconData icon, VoidCallback onTap) => ListTile(
+          leading: Icon(icon, color: AppColors.navy),
+          title: Text(title),
+          subtitle: Text(subtitle),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: onTap,
+        );
+    void go(String path) => context.push(path);
+    final shop = (ref.watch(shopsProvider).valueOrNull ?? const <Shop>[]).where((s) => s.id == shopId).firstOrNull;
+    final pending = ref.watch(pendingRequestsProvider).valueOrNull?.where((r) => r.type != 'manager_change').length ?? 0;
     final authorized = <Widget>[
       if (me.can(ManagerPermission.dashboard))
-        ListTile(
-          title: const Text('Tableau de bord de la boutique'),
-          subtitle: const Text('Ventes, dépenses et bénéfice'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => context.push('/stock/dashboard'),
-        ),
-      if (me.can(ManagerPermission.attendance))
-        ListTile(
-          title: const Text('Présences de l’équipe'),
-          subtitle: const Text('Pointages, retards et corrections'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => context.push('/stock/team'),
-        ),
+        link('dashboard', 'Tableau de bord de la boutique', 'Ventes, dépenses et bénéfice', Icons.insights_outlined,
+            () => go('/stock/dashboard')),
+      if (me.can(ManagerPermission.approveRequests))
+        link('approveRequests', 'Demandes à valider', pending == 0 ? 'Aucune en attente' : '$pending en attente',
+            Icons.fact_check_outlined, () => go('/stock/approvals')),
+      if (me.can(ManagerPermission.debts))
+        link('debts', 'Dettes clients', 'Ce que les clients doivent encore', Icons.account_balance_wallet_outlined,
+            () => go('/stock/debts')),
+      if (me.can(ManagerPermission.notices))
+        link('notices', 'Réductions, corrections et remboursements', 'Ce que l’équipe a fait', Icons.sell_outlined,
+            () => go('/stock/notices')),
+      if (me.can(ManagerPermission.shopExpenses))
+        link('shopExpenses', 'Dépenses de la boutique', 'Voir, ajouter, corriger', Icons.receipt_long_outlined,
+            () => go('/stock/expenses')),
+      if (me.can(ManagerPermission.charges))
+        link('charges', 'Salaires et charges fixes', 'Marquer payé ce mois', Icons.payments_outlined, () => go('/stock/charges')),
+      if (me.can(ManagerPermission.orders)) ...[
+        link('orders', 'Commandes fournisseurs', 'Suivi et réception', Icons.local_shipping_outlined, () => go('/stock/orders')),
+        link('orders', 'Ruptures de stock', 'Ce qu’il faut commander', Icons.warning_amber_outlined, () => go('/stock/stock/alerts')),
+      ],
       if (me.can(ManagerPermission.createProduct))
-        ListTile(
-          title: const Text('Proposer un produit'),
-          subtitle: const Text('Envoyé au propriétaire pour validation'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => context.push('/stock/propose'),
-        ),
+        link('createProduct', 'Ajouter un produit', 'Directement au catalogue', Icons.add_box_outlined, () => go('/stock/propose')),
       if (me.can(ManagerPermission.setPrice))
         const ListTile(
-          title: Text('Proposer un prix'),
+          leading: Icon(Icons.sell_outlined, color: AppColors.navy),
+          title: Text('Changer un prix'),
           subtitle: Text('Touchez un produit de la liste ci-dessous'),
         ),
+      if (me.can(ManagerPermission.team))
+        link('team', 'Équipe de la boutique', 'Vendeurs et magasiniers', Icons.people_outline, () => go('/stock/users')),
+      if (me.can(ManagerPermission.attendance))
+        link('attendance', 'Présences de l’équipe', 'Pointages, retards et corrections', Icons.how_to_reg_outlined,
+            () => go('/stock/team')),
+      if (me.can(ManagerPermission.shopSettings) && shop != null) ...[
+        link('shopSettings', 'Adresse et emplacement', shop.hasLocation ? 'Placée sur la carte' : 'Pas encore placée sur la carte',
+            Icons.map_outlined, () => openShopLocation(context, shop)),
+        link('shopSettings', 'Tablette de pointage', 'Enregistrer ou retirer', Icons.tablet_android, () => go('/stock/attendance/settings')),
+      ],
+      if (me.can(ManagerPermission.exchangeRate))
+        link('exchangeRate', 'Taux du dollar', '1 USD = ${integer(ref.watch(usdToCdfProvider))} FC', Icons.currency_exchange,
+            () => editUsdRate(context, ref)),
     ];
 
     return Scaffold(
@@ -91,9 +120,10 @@ class StockHomeScreen extends ConsumerWidget {
         ]),
         for (final o in orders)
           InfoNote(
-            text: 'Commande ${o.supplier.isEmpty ? '' : 'de ${o.supplier} '}à réceptionner : ${o.lines.length} produits',
+            text: 'Commande ${o.supplier.isEmpty ? '' : 'de ${o.supplier} '}à réceptionner : '
+                '${o.linesFor(shopId).map((l) => '${l.name} × ${l.qty}').join(' · ')}',
             tone: Tone.warning,
-            onTap: () => context.push('/stock/entry'),
+            onTap: () => context.push('/stock/entry?order=${o.id}'),
           ),
         if (incoming.isNotEmpty) ...[
           const SectionTitle('Transferts à réceptionner'),
@@ -116,7 +146,7 @@ class StockHomeScreen extends ConsumerWidget {
         ],
         if (authorized.isNotEmpty) ...[
           const SectionTitle('Fonctions autorisées par le propriétaire'),
-          Card(child: Column(children: authorized)),
+          Card(child: Column(children: [for (final w in authorized) ...[if (w != authorized.first) const Divider(height: 1), w]])),
         ],
         SectionTitle('Stock de ${names[shopId] ?? 'la boutique'}'),
         Card(
@@ -139,40 +169,6 @@ class StockHomeScreen extends ConsumerWidget {
       ]),
     );
   }
-}
-
-/// Prix proposé par un gérant autorisé : validé par le propriétaire.
-Future<void> proposePrice(BuildContext context, WidgetRef ref, UserProfile me, Product p) async {
-  final c = TextEditingController(text: p.price.toStringAsFixed(2));
-  final price = await showDialog<double>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text('Proposer un prix · ${p.name}'),
-      content: Column(mainAxisSize: MainAxisSize.min, children: [
-        ValueRow('Prix actuel', usd(p.price)),
-        TextField(
-          controller: c,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Prix proposé', suffixText: 'USD'),
-        ),
-      ]),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
-        TextButton(onPressed: () => Navigator.pop(ctx, parseAmount(c.text)), child: const Text('Envoyer')),
-      ],
-    ),
-  );
-  if (price == null || price <= 0 || !context.mounted) return;
-  runOffline(
-    context,
-    () => ref.read(repositoryProvider).createRequest(
-          by: me,
-          type: 'manager_change',
-          summary: 'Nouveau prix : ${p.name} · ${usd(price)}',
-          payload: {'action': 'setPrice', 'permission': ManagerPermission.setPrice, 'productId': p.id, 'price': price},
-        ),
-    success: 'Proposition envoyée au propriétaire.',
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -259,7 +255,13 @@ class _LinesEditor extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class StockEntryScreen extends ConsumerStatefulWidget {
-  const StockEntryScreen({super.key});
+  const StockEntryScreen({super.key, this.orderId, this.shopId});
+
+  /// Ouvre directement la réception de cette commande.
+  final String? orderId;
+
+  /// Boutique qui reçoit : celle de l'utilisateur, sauf pour le propriétaire.
+  final String? shopId;
 
   @override
   ConsumerState<StockEntryScreen> createState() => _StockEntryScreenState();
@@ -270,15 +272,31 @@ class _StockEntryScreenState extends ConsumerState<StockEntryScreen> {
   List<QtyLine> lines = [];
   bool busy = false;
 
+  /// La commande demandée n'est choisie qu'une fois, dès qu'elle est chargée.
+  bool _preselected = false;
+
+  void _select(SupplierOrder? o, String shopId) {
+    order = o;
+    lines = o?.linesFor(shopId) ?? [];
+  }
+
   @override
   Widget build(BuildContext context) {
     final me = ref.watch(meProvider);
     final names = ref.watch(shopNamesProvider);
-    final orders = ref.watch(pendingOrdersForShopProvider(me.shopId ?? '')).valueOrNull ?? const <SupplierOrder>[];
+    final shopId = widget.shopId ?? me.shopId ?? '';
+    final orders = ref.watch(pendingOrdersForShopProvider(shopId)).valueOrNull ?? const <SupplierOrder>[];
+    if (!_preselected && widget.orderId != null) {
+      final o = orders.where((o) => o.id == widget.orderId).firstOrNull;
+      if (o != null) {
+        _preselected = true;
+        _select(o, shopId);
+      }
+    }
     final missingCost = lines.any((l) => (l.unitCost ?? 0) <= 0);
 
     return Scaffold(
-      appBar: appBar('Entrée de stock', subtitle: names[me.shopId]),
+      appBar: appBar('Entrée de stock', subtitle: names[shopId]),
       body: PageBody(maxWidth: 760, children: [
         if (orders.isNotEmpty) ...[
           const SectionTitle('Commande reçue'),
@@ -286,10 +304,7 @@ class _StockEntryScreenState extends ConsumerState<StockEntryScreen> {
             options: [null, ...orders],
             selected: order,
             label: (o) => o == null ? 'Entrée manuelle' : '${o.supplier.isEmpty ? 'Commande' : o.supplier} · ${day(o.createdAt)}',
-            onSelected: (o) => setState(() {
-              order = o;
-              lines = o?.lines.map((l) => l.copyWith()).toList() ?? [];
-            }),
+            onSelected: (o) => setState(() => _select(o, shopId)),
           ),
         ],
         const SectionTitle('Pièces reçues'),
@@ -306,14 +321,14 @@ class _StockEntryScreenState extends ConsumerState<StockEntryScreen> {
                   runOffline(
                     context,
                     () => ref.read(repositoryProvider).createStockEntry(
-                          shopId: me.shopId!,
+                          shopId: shopId,
                           uid: me.id,
                           lines: lines,
                           supplierOrderId: order?.id,
                         ),
                     success: 'Entrée de stock enregistrée.',
                   );
-                  context.go('/stock');
+                  context.canPop() ? context.pop() : context.go('/stock');
                 },
           child: const Text('Valider l’entrée'),
         ),
@@ -456,92 +471,6 @@ class _DamagedScreenState extends ConsumerState<DamagedScreen> {
 // ---------------------------------------------------------------------------
 // Fonctions déléguées au gérant
 // ---------------------------------------------------------------------------
-
-class ProposeProductScreen extends ConsumerStatefulWidget {
-  const ProposeProductScreen({super.key});
-
-  @override
-  ConsumerState<ProposeProductScreen> createState() => _ProposeProductScreenState();
-}
-
-class _ProposeProductScreenState extends ConsumerState<ProposeProductScreen> {
-  final _name = TextEditingController();
-  final _ref = TextEditingController();
-  final _price = TextEditingController();
-  String? engine;
-  String? brand;
-  String? category;
-
-  @override
-  void dispose() {
-    _name.dispose();
-    _ref.dispose();
-    _price.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final me = ref.watch(meProvider);
-    if (!me.can(ManagerPermission.createProduct)) {
-      return Scaffold(appBar: appBar('Proposer un produit'), body: const EmptyState('Fonction non autorisée par le propriétaire.'));
-    }
-    final catalog = ref.watch(catalogProvider).valueOrNull ?? const Catalog(engines: [], brands: [], categories: []);
-    final price = parseAmount(_price.text) ?? 0;
-    final ready = engine != null && brand != null && category != null && _name.text.trim().isNotEmpty && price > 0;
-
-    return Scaffold(
-      appBar: appBar('Proposer un produit', subtitle: 'Validé par le propriétaire'),
-      body: PageBody(maxWidth: 640, children: [
-        const InfoNote(text: 'Votre proposition part chez le propriétaire et ne s’applique qu’après sa validation.', tone: Tone.warning),
-        const SectionTitle('Engin'),
-        ChoiceRow<String>(options: catalog.engines, selected: engine, label: (s) => s, onSelected: (s) => setState(() => engine = s)),
-        const SectionTitle('Marque'),
-        ChoiceRow<String>(options: catalog.brands, selected: brand, label: (s) => s, onSelected: (s) => setState(() => brand = s)),
-        const SectionTitle('Catégorie'),
-        ChoiceRow<String>(
-            options: catalog.categories, selected: category, label: (s) => s, onSelected: (s) => setState(() => category = s)),
-        TextField(controller: _name, decoration: const InputDecoration(labelText: 'Nom du produit'), onChanged: (_) => setState(() {})),
-        TextField(controller: _ref, decoration: const InputDecoration(labelText: 'Référence')),
-        TextField(
-          controller: _price,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Prix proposé (toutes boutiques)', suffixText: 'USD'),
-          onChanged: (_) => setState(() {}),
-        ),
-        FilledButton(
-          onPressed: !ready
-              ? null
-              : () {
-                  final p = Product(
-                    id: '',
-                    name: _name.text.trim(),
-                    reference: _ref.text.trim(),
-                    engine: engine!,
-                    brand: brand!,
-                    category: category!,
-                    price: price,
-                    avgCost: 0,
-                    totalQty: 0,
-                  );
-                  runOffline(
-                    context,
-                    () => ref.read(repositoryProvider).createRequest(
-                          by: me,
-                          type: 'manager_change',
-                          summary: 'Nouveau produit : ${p.name}',
-                          payload: {'action': 'createProduct', 'permission': ManagerPermission.createProduct, 'product': p.toProposal()},
-                        ),
-                    success: 'Proposition envoyée au propriétaire.',
-                  );
-                  context.go('/stock');
-                },
-          child: const Text('Envoyer pour validation'),
-        ),
-      ]),
-    );
-  }
-}
 
 class ManagerDashboardScreen extends ConsumerWidget {
   const ManagerDashboardScreen({super.key});

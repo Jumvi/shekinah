@@ -40,6 +40,9 @@ class SellerMenuScreen extends ConsumerWidget {
             const Divider(),
             item('Commande d’un client', 'Pièce réservée ou à commander', Icons.bookmark_add_outlined, '/seller/customer-order'),
             const Divider(),
+            item('Dettes clients', 'Retrouver une dette et encaisser un paiement', Icons.account_balance_wallet_outlined,
+                '/seller/debts'),
+            const Divider(),
             item('Retour ou échange', 'Validé par le propriétaire', Icons.assignment_return_outlined, '/seller/return'),
             const Divider(),
             item('Mes demandes', 'Retours, échanges et dettes envoyés', Icons.fact_check_outlined, '/seller/requests'),
@@ -47,7 +50,10 @@ class SellerMenuScreen extends ConsumerWidget {
             item('Mon profil', 'Photo, code de pointage et téléphone', Icons.person_outline, '/seller/profile'),
           ]),
         ),
-        const InfoNote(text: 'Pour accorder une dette, choisissez « Dette » au moment du paiement.'),
+        const InfoNote(
+          text: 'Pour accorder une dette, choisissez « Dette » au moment du paiement. '
+              'Quand le client revient payer, ouvrez « Dettes clients » et cherchez son nom.',
+        ),
         OutlinedButton.icon(
           onPressed: ref.watch(signOutProvider),
           icon: const Icon(Icons.logout),
@@ -84,6 +90,8 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
     final sales = ref.watch(mySalesTodayProvider).valueOrNull ?? const <Sale>[];
     final expenses = ref.watch(myExpensesTodayProvider).valueOrNull ?? const <Expense>[];
     final requests = ref.watch(myRequestsProvider).valueOrNull ?? const <AppRequest>[];
+    final debtPayments = (ref.watch(myDebtPaymentsTodayProvider).valueOrNull ?? const <DebtPayment>[])
+        .where((p) => !p.isRejected);
 
     double sum(Iterable<Sale> s) => s.fold(0, (a, x) => a + x.total);
     final completed = sales.where((s) => s.isCompleted);
@@ -91,7 +99,10 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
     final salesMobile = sum(completed.where((s) => s.paymentMode == 'mobile_money'));
     final pendingDebts = sales.where((s) => s.status == 'pending_debt').length;
     final expensesCash = expenses.where((e) => e.source == 'cash').fold<double>(0, (a, e) => a + e.amount);
-    final expected = salesCash - expensesCash;
+    double paid(String mode) => debtPayments.where((p) => p.paymentMode == mode).fold(0, (a, p) => a + p.amount);
+    final debtCash = paid('cash');
+    final debtMobile = paid('mobile_money');
+    final expected = salesCash + debtCash - expensesCash;
     final counted = parseAmount(_counted.text);
     final pending = requests.where((r) => r.status == 'pending').toList();
 
@@ -102,6 +113,8 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
           child: Column(children: [
             ValueRow('Ventes en espèces', usd(salesCash)),
             ValueRow('Ventes Mobile Money', usd(salesMobile)),
+            if (debtCash > 0) ValueRow('Dettes encaissées (espèces)', usd(debtCash)),
+            if (debtMobile > 0) ValueRow('Dettes encaissées (Mobile Money)', usd(debtMobile)),
             ValueRow('Dépenses de caisse', usd(-expensesCash), valueColor: AppColors.muted),
             const Divider(),
             ValueRow('Attendu dans le tiroir', usd(expected), bold: true),
@@ -142,6 +155,8 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
                           salesMobile: salesMobile,
                           expensesCash: expensesCash,
                           counted: counted,
+                          debtCash: debtCash,
+                          debtMobile: debtMobile,
                         ),
                     success: 'Caisse fermée.',
                   );

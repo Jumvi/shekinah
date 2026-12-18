@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -21,6 +22,10 @@ class Repository {
   CollectionReference<Map<String, dynamic>> _c(String name) => db.collection(name);
 
   List<T> _list<T>(QuerySnapshot<Map<String, dynamic>> s, T Function(Doc) f) => s.docs.map(f).toList();
+
+  /// Un gérant ne lit que sa boutique (voir firestore.rules) ; null = toutes, pour le propriétaire.
+  Query<Map<String, dynamic>> _inShop(Query<Map<String, dynamic>> q, String? shopId, [String field = 'shopId']) =>
+      shopId == null ? q : q.where(field, isEqualTo: shopId);
 
   // ---------------------------------------------------------------- lectures
 
@@ -64,15 +69,47 @@ class Repository {
   }
 
   /// Dernières ventes avec réduction, pour le propriétaire.
-  Stream<List<Sale>> discountedSales() => _c('sales')
+  Stream<List<Sale>> discountedSales({String? shopId}) => _inShop(_c('sales'), shopId)
       .where('hasDiscount', isEqualTo: true)
       .orderBy('createdAt', descending: true)
       .limit(100)
       .snapshots()
       .map((s) => _list(s, Sale.fromDoc));
 
+  /// Dettes confirmées pas encore soldées : d'une boutique, ou de toutes pour le propriétaire.
+  Stream<List<Sale>> openDebts(String? shopId) {
+    Query<Map<String, dynamic>> q = _c('sales').where('paymentMode', isEqualTo: 'debt').where('debt.status', isEqualTo: 'open');
+    if (shopId != null) q = q.where('shopId', isEqualTo: shopId);
+    return q.snapshots().map((s) => _list(s, Sale.fromDoc)
+      ..sort((a, b) => (a.createdAt ?? DateTime.now()).compareTo(b.createdAt ?? DateTime.now())));
+  }
+
+  Stream<Sale?> sale(String id) => _c('sales').doc(id).snapshots().map((d) => d.exists ? Sale.fromDoc(d) : null);
+
+  /// Versements sur une dette, du plus ancien au plus récent.
+  Stream<List<DebtPayment>> debtPayments(String shopId, String saleId) => _c('debtPayments')
+      .where('shopId', isEqualTo: shopId)
+      .where('saleId', isEqualTo: saleId)
+      .snapshots()
+      .map((s) => _list(s, DebtPayment.fromDoc)
+        ..sort((a, b) => (a.createdAt ?? DateTime.now()).compareTo(b.createdAt ?? DateTime.now())));
+
+  Stream<List<DebtPayment>> myDebtPaymentsSince(String shopId, String uid, DateTime since) => _c('debtPayments')
+      .where('shopId', isEqualTo: shopId)
+      .where('sellerId', isEqualTo: uid)
+      .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(since))
+      .snapshots()
+      .map((s) => _list(s, DebtPayment.fromDoc));
+
+  /// Derniers remboursements, pour le propriétaire.
+  Stream<List<DebtPayment>> recentDebtPayments({String? shopId}) => _inShop(_c('debtPayments'), shopId)
+      .orderBy('createdAt', descending: true)
+      .limit(100)
+      .snapshots()
+      .map((s) => _list(s, DebtPayment.fromDoc));
+
   /// Dernières corrections de quantité, pour le propriétaire.
-  Stream<List<Movement>> stockCorrections() => _c('movements')
+  Stream<List<Movement>> stockCorrections({String? shopId}) => _inShop(_c('movements'), shopId)
       .where('type', isEqualTo: 'adjustment')
       .orderBy('createdAt', descending: true)
       .limit(100)
@@ -83,7 +120,7 @@ class Repository {
       _c('stockAlerts').snapshots().map((s) => _list(s, StockAlert.fromDoc)
         ..sort((a, b) => (a.daysLeft ?? 0).compareTo(b.daysLeft ?? 0)));
 
-  Stream<List<Expense>> expenses(DateTime from, DateTime to) => _c('expenses')
+  Stream<List<Expense>> expenses(DateTime from, DateTime to, {String? shopId}) => _inShop(_c('expenses'), shopId)
       .where('date', isGreaterThanOrEqualTo: Timestamp.fromDate(from))
       .where('date', isLessThan: Timestamp.fromDate(to))
       .orderBy('date', descending: true)
@@ -103,7 +140,7 @@ class Repository {
       .snapshots()
       .map((s) => _list(s, Sale.fromDoc));
 
-  Stream<List<AppRequest>> pendingRequests() => _c('requests')
+  Stream<List<AppRequest>> pendingRequests({String? shopId}) => _inShop(_c('requests'), shopId)
       .where('status', isEqualTo: 'pending')
       .orderBy('createdAt', descending: true)
       .snapshots()
@@ -116,35 +153,83 @@ class Repository {
       .snapshots()
       .map((s) => _list(s, AppRequest.fromDoc));
 
-  Stream<List<UserProfile>> users() =>
-      _c('users').orderBy('name').snapshots().map((s) => _list(s, UserProfile.fromDoc));
+  Stream<List<UserProfile>> users({String? shopId}) => _inShop(_c('users'), shopId)
+      .snapshots()
+      .map((s) => _list(s, UserProfile.fromDoc)..sort((a, b) => a.name.compareTo(b.name)));
 
-  Stream<List<FixedCharge>> fixedCharges() =>
-      _c('fixedCharges').orderBy('label').snapshots().map((s) => _list(s, FixedCharge.fromDoc));
+  Stream<List<FixedCharge>> fixedCharges({String? shopId}) => _inShop(_c('fixedCharges'), shopId)
+      .snapshots()
+      .map((s) => _list(s, FixedCharge.fromDoc)..sort((a, b) => a.label.compareTo(b.label)));
 
   Stream<List<DemandedProduct>> openDemandedProducts() => _c('demandedProducts')
       .where('status', isEqualTo: 'open')
       .snapshots()
       .map((s) => _list(s, DemandedProduct.fromDoc));
 
-  Stream<List<SupplierOrder>> supplierOrders() => _c('supplierOrders')
-      .orderBy('createdAt', descending: true)
-      .limit(50)
-      .snapshots()
-      .map((s) => _list(s, SupplierOrder.fromDoc));
+  /// Dernières commandes : toutes, ou celles qu'une boutique reçoit (gérant).
+  Stream<List<SupplierOrder>> supplierOrders({String? shopId}) {
+    Stream<List<SupplierOrder>> query(Query<Map<String, dynamic>> q) => q
+        .orderBy('createdAt', descending: true)
+        .limit(50)
+        .snapshots()
+        .map((s) => _list(s, SupplierOrder.fromDoc));
+    if (shopId == null) return query(_c('supplierOrders'));
+    // Les commandes d'avant la répartition n'ont que `destShopId`.
+    return _mergeById(
+      query(_c('supplierOrders').where('destShopIds', arrayContains: shopId)),
+      query(_c('supplierOrders').where('destShopId', isEqualTo: shopId)),
+      (o) => o.id,
+    ).map((l) => l..sort((a, b) => (b.createdAt ?? DateTime.now()).compareTo(a.createdAt ?? DateTime.now())));
+  }
 
   /// Bénéfice prévu de chaque commande. Absent des commandes d'avant cette fonction.
-  Stream<Map<String, OrderEstimate>> supplierOrderEstimates() => _c('supplierOrderEstimates')
+  Stream<Map<String, OrderEstimate>> supplierOrderEstimates({String? shopId}) => (shopId == null
+          ? _c('supplierOrderEstimates')
+          : _c('supplierOrderEstimates').where('shopIds', arrayContains: shopId))
       .orderBy('createdAt', descending: true)
       .limit(50)
       .snapshots()
       .map((s) => {for (final e in _list(s, OrderEstimate.fromDoc)) e.orderId: e});
 
-  Stream<List<SupplierOrder>> pendingOrdersFor(String shopId) => _c('supplierOrders')
-      .where('destShopId', isEqualTo: shopId)
-      .where('status', isEqualTo: 'sent')
-      .snapshots()
-      .map((s) => _list(s, SupplierOrder.fromDoc));
+  /// Commandes dont la boutique n'a pas encore réceptionné sa part.
+  Stream<List<SupplierOrder>> pendingOrdersFor(String shopId) {
+    // Les commandes d'avant la répartition n'ont que `destShopId`.
+    Stream<List<SupplierOrder>> query(Query<Map<String, dynamic>> q) =>
+        q.where('status', isEqualTo: 'sent').snapshots().map((s) => _list(s, SupplierOrder.fromDoc));
+    return _mergeById(
+      query(_c('supplierOrders').where('destShopIds', arrayContains: shopId)),
+      query(_c('supplierOrders').where('destShopId', isEqualTo: shopId)),
+      (o) => o.id,
+    ).map((list) => list.where((o) => !o.isReceivedBy(shopId)).toList());
+  }
+
+  /// Deux listes réunies, sans doublon ; rien n'est émis avant d'avoir les deux.
+  static Stream<List<T>> _mergeById<T>(Stream<List<T>> a, Stream<List<T>> b, String Function(T) id) {
+    late final StreamController<List<T>> out;
+    List<T>? la, lb;
+    StreamSubscription<List<T>>? sa, sb;
+    void emit() {
+      if (la != null && lb != null) out.add({for (final x in [...la!, ...lb!]) id(x): x}.values.toList());
+    }
+
+    out = StreamController<List<T>>(
+      onListen: () {
+        sa = a.listen((v) {
+          la = v;
+          emit();
+        }, onError: out.addError);
+        sb = b.listen((v) {
+          lb = v;
+          emit();
+        }, onError: out.addError);
+      },
+      onCancel: () async {
+        await sa?.cancel();
+        await sb?.cancel();
+      },
+    );
+    return out.stream;
+  }
 
   Stream<List<Transfer>> incomingTransfers(String shopId) => _c('transfers')
       .where('toShopId', isEqualTo: shopId)
@@ -187,7 +272,7 @@ class Repository {
   Stream<PunchResult> punchResult(String id) =>
       _c('attendancePunches').doc(id).snapshots().map(PunchResult.fromDoc);
 
-  Stream<List<AttendanceTablet>> tablets() => _c('attendanceDevices')
+  Stream<List<AttendanceTablet>> tablets({String? shopId}) => _inShop(_c('attendanceDevices'), shopId)
       .where('active', isEqualTo: true)
       .snapshots()
       .map((s) => _list(s, AttendanceTablet.fromDoc)..sort((a, b) => a.name.compareTo(b.name)));
@@ -220,6 +305,12 @@ class Repository {
       'createdAt': FieldValue.serverTimestamp(),
     });
   }
+
+  /// Corriger le montant ou la note d'une dépense (pas une charge fixe payée).
+  Future<void> updateExpense(Expense e, {required double amount, required String note}) =>
+      _c('expenses').doc(e.id).update({'amount': amount, 'note': note, 'updatedAt': FieldValue.serverTimestamp()});
+
+  Future<void> deleteExpense(Expense e) => _c('expenses').doc(e.id).delete();
 
   Future<void> setUsdToCdf(double rate) =>
       _c('settings').doc('app').set({'usdToCdf': rate}, SetOptions(merge: true));
@@ -310,6 +401,22 @@ class Repository {
     return ref.id;
   }
 
+  /// Le client rembourse tout ou partie de sa dette ; le serveur l'applique à la vente.
+  Future<void> payDebt({required UserProfile seller, required Sale sale, required double amount, required PaymentMode mode}) async {
+    await _c('debtPayments').add({
+      'saleId': sale.id,
+      'shopId': sale.shopId,
+      'sellerId': seller.id,
+      'sellerName': seller.name,
+      'customerName': sale.customerName,
+      'amount': amount,
+      'paymentMode': paymentModeKey(mode),
+      'applied': false,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    wakeServer();
+  }
+
   Future<void> createRequest({
     required UserProfile by,
     required String type,
@@ -374,7 +481,7 @@ class Repository {
   /// et demandes de clients servies.
   Future<void> createSupplierOrder({
     required String supplier,
-    required String destShopId,
+    required List<String> destShopIds,
     required List<OrderDraftLine> lines,
     required double fees,
     required double fixedCharges,
@@ -387,14 +494,21 @@ class Repository {
     for (final l in lines) {
       var productId = l.product.id;
       if (l.isNew) productId = _addProduct(batch, l.product, l.photo);
-      orderLines.add(QtyLine(productId: productId, name: l.product.name, qty: l.qty, unitCost: l.unitCost));
+      orderLines.add(QtyLine(
+        productId: productId,
+        name: l.product.name,
+        qty: l.qty,
+        unitCost: l.unitCost,
+        byShop: destShopIds.length > 1 ? {for (final e in l.byShop.entries) if (e.value > 0) e.key: e.value} : const {},
+      ));
       for (final id in l.demandedIds) {
         batch.update(_c('demandedProducts').doc(id), {'status': 'ordered'});
       }
     }
     batch.set(order, {
       'supplier': supplier,
-      'destShopId': destShopId,
+      'destShopIds': destShopIds,
+      'receivedShopIds': <String>[],
       'lines': orderLines.map((l) => l.toMap()).toList(),
       'status': 'sent',
       'createdBy': uid,
@@ -409,7 +523,7 @@ class Repository {
         fees: fees,
         fixedCharges: fixedCharges,
         stockValue: stockValue,
-      ).toNewDocument(),
+      ).toNewDocument()..['shopIds'] = destShopIds,
     );
     await batch.commit();
   }
@@ -484,8 +598,10 @@ class Repository {
     required double salesMobile,
     required double expensesCash,
     required double counted,
+    double debtCash = 0,
+    double debtMobile = 0,
   }) {
-    final expected = salesCash - expensesCash;
+    final expected = salesCash + debtCash - expensesCash;
     return _c('cashSessions').add({
       'shopId': seller.shopId,
       'sellerId': seller.id,
@@ -494,6 +610,8 @@ class Repository {
       'salesCash': salesCash,
       'salesMobile': salesMobile,
       'expensesCash': expensesCash,
+      'debtCash': debtCash,
+      'debtMobile': debtMobile,
       'expected': expected,
       'counted': counted,
       'gap': counted - expected,
@@ -578,8 +696,17 @@ class Repository {
     return doc.id;
   }
 
-  Future<void> setShopLocation(String shopId, {required double lat, required double lng, required int radius}) =>
-      _c('shops').doc(shopId).update({'lat': lat, 'lng': lng, 'radius': radius});
+  /// Adresse et point sur la carte : le pointage n'est accepté que dans le rayon autour de ce point.
+  Future<void> setShopLocation(Shop shop) => _c('shops').doc(shop.id).update({
+        'city': shop.city,
+        'commune': shop.commune,
+        'quartier': shop.quartier,
+        'avenue': shop.avenue,
+        'numero': shop.numero,
+        'lat': shop.lat,
+        'lng': shop.lng,
+        'radius': shop.radius,
+      });
 
   Future<void> disableTablet(String id) => _c('attendanceDevices').doc(id).update({'active': false});
 

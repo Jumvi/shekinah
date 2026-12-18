@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'dart:math' as math;
+
 import 'package:crypto/crypto.dart';
 
 import '../models/models.dart';
@@ -159,4 +161,31 @@ AttendanceSummary summarizeAttendance({
     worked: worked,
     absentDays: absentDays..sort(),
   );
+}
+
+// ---------------------------------------------------------------------------
+// Périmètre : même règle que punchFlags et punchRefusal dans functions/src/attendance.ts
+// ---------------------------------------------------------------------------
+
+/// Marge maximale accordée pour l'imprécision du GPS, en mètres.
+const _maxAccuracyMargin = 100.0;
+
+double distanceMeters(double lat1, double lng1, double lat2, double lng2) {
+  double rad(double d) => d * math.pi / 180;
+  final h = math.pow(math.sin(rad(lat2 - lat1) / 2), 2) +
+      math.cos(rad(lat1)) * math.cos(rad(lat2)) * math.pow(math.sin(rad(lng2 - lng1) / 2), 2);
+  return 2 * 6371000 * math.asin(math.sqrt(h));
+}
+
+/// Pourquoi ce pointage serait refusé, ou null s'il est permis.
+/// Une boutique pas encore placée sur la carte ne contrôle pas la position.
+String? positionRefusal(Shop? shop, PunchPosition? p) {
+  if (shop == null || !shop.hasLocation) return null;
+  if (p?.mocked ?? false) return 'Position simulée : désactivez toute application de fausse localisation.';
+  if (p == null) return 'Position GPS introuvable : activez la localisation et réessayez dans la boutique.';
+  final margin = p.accuracy.clamp(0, _maxAccuracyMargin);
+  if (distanceMeters(p.lat, p.lng, shop.lat!, shop.lng!) - margin > shop.radius) {
+    return 'Vous êtes hors du périmètre de la boutique : pointez sur place.';
+  }
+  return null;
 }

@@ -60,7 +60,7 @@ void main() {
     final demand = (await r.openDemandedProducts().first).firstWhere((d) => d.name == 'Carburateur PZ27');
     await r.createSupplierOrder(
       supplier: 'Test',
-      destShopId: 'kananga',
+      destShopIds: ['kananga'],
       lines: [
         OrderDraftLine(product: known, qty: 10, unitCost: 25),
         OrderDraftLine(product: newProduct, qty: 4, unitCost: 20, demandedIds: {demand.id}),
@@ -92,6 +92,41 @@ void main() {
     expect((await r.supplierOrders().first).firstWhere((o) => o.id == order.id).status, 'received');
   });
 
+  test('commande répartie : chaque boutique reçoit sa part, puis la commande est reçue', () async {
+    final r = DemoRepository();
+    final known = (await r.product('pneu').first)!;
+    Future<int> qty(String shop) async =>
+        (await r.stock(shopId: shop).first).firstWhere((s) => s.productId == 'pneu').qty;
+    await r.createSupplierOrder(
+      supplier: 'Réparti',
+      destShopIds: ['kolwezi-centre', 'kananga'],
+      lines: [OrderDraftLine(product: known, qty: 0, unitCost: 25).withSplit({'kolwezi-centre': 3, 'kananga': 2})],
+      fees: 0,
+      fixedCharges: 1000,
+      stockValue: 5000,
+      uid: demoUserId,
+    );
+    final order = (await r.supplierOrders().first).firstWhere((o) => o.supplier == 'Réparti');
+    expect(order.lines.single.qty, 5);
+    expect(order.linesFor('kananga').single.qty, 2);
+    expect(order.linesFor('kolwezi-manika'), isEmpty);
+    expect((await r.pendingOrdersFor('kananga').first).map((o) => o.id), contains(order.id));
+    expect((await r.pendingOrdersFor('kolwezi-manika').first).map((o) => o.id), isNot(contains(order.id)));
+
+    final before = await qty('kananga');
+    await r.createStockEntry(shopId: 'kananga', uid: '', lines: order.linesFor('kananga'), supplierOrderId: order.id);
+    expect(await qty('kananga'), before + 2);
+    var now = (await r.supplierOrders().first).firstWhere((o) => o.id == order.id);
+    expect(now.status, 'sent');
+    expect(now.pendingShopIds, ['kolwezi-centre']);
+    expect((await r.pendingOrdersFor('kananga').first).map((o) => o.id), isNot(contains(order.id)));
+
+    await r.createStockEntry(
+        shopId: 'kolwezi-centre', uid: '', lines: order.linesFor('kolwezi-centre'), supplierOrderId: order.id);
+    now = (await r.supplierOrders().first).firstWhere((o) => o.id == order.id);
+    expect(now.status, 'received');
+  });
+
   for (final width in [360.0, 1280.0]) {
     testWidgets('préparer et envoyer une commande, écran de $width', (tester) async {
       tester.view.physicalSize = Size(width, 4000);
@@ -108,10 +143,20 @@ void main() {
       expect(find.text('Bénéfice prévu après charges'), findsOneWidget);
       expect(send().onPressed, isNull, reason: 'aucune boutique choisie');
 
-      await tester.tap(find.byType(DropdownButtonFormField<String>));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Kananga').last);
-      await tester.pumpAndSettle();
+      Future<void> chip(String shop) async {
+        await tester.ensureVisible(find.widgetWithText(FilterChip, shop));
+        await tester.tap(find.widgetWithText(FilterChip, shop));
+        await tester.pumpAndSettle();
+      }
+
+      // Deux boutiques : tout va d'abord à la première, puis on répartit.
+      await chip('Kananga');
+      expect(send().onPressed, isNotNull);
+      await chip('Kolwezi Manika');
+      expect(find.text('Kolwezi Manika'), findsWidgets);
+      expect(find.byTooltip('Plus pour Kolwezi Manika'), findsWidgets);
+      await chip('Kolwezi Manika');
+      expect(find.byTooltip('Plus pour Kolwezi Manika'), findsNothing);
       expect(send().onPressed, isNotNull);
 
       // Sans prix d'achat, la commande ne part pas.

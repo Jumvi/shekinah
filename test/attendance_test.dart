@@ -77,12 +77,27 @@ void main() {
   test('mode test : arrivée, doublon, code faux, correction', () async {
     final r = DemoRepository();
     final at = DateTime.now();
-    Punch punch({PunchType type = PunchType.arrival, String code = demoPunchCode}) => Punch(
-        uid: demoUserId, shopId: 'kolwezi-centre', type: type, at: at, signature: '', tabletId: 'demo', code: code);
+    const inShop = PunchPosition(lat: -10.7167, lng: 25.4667, accuracy: 8);
+    Punch punch({PunchType type = PunchType.arrival, String code = demoPunchCode, PunchPosition? position = inShop}) =>
+        Punch(
+            uid: demoUserId,
+            shopId: 'kolwezi-centre',
+            type: type,
+            at: at,
+            signature: '',
+            tabletId: 'demo',
+            code: code,
+            position: position);
     Future<PunchResult> send(Punch p) => r.punchResult(r.declarePunch(p, by: demoUserId)).first;
     Future<Attendance> today() async =>
         (await r.attendance(shopDay(at), '9999', uid: demoUserId).first).single;
 
+    // La boutique est placée sur la carte : hors du rayon ou sans GPS, refusé.
+    expect((await send(punch(position: null))).reason, contains('GPS'));
+    expect((await send(punch(position: const PunchPosition(lat: -10.7267, lng: 25.4667, accuracy: 20)))).reason,
+        contains('périmètre'));
+    expect((await send(punch(position: const PunchPosition(lat: -10.7167, lng: 25.4667, mocked: true)))).reason,
+        contains('simulée'));
     expect((await send(punch(code: '0000'))).accepted, isFalse);
     expect((await send(punch())).accepted, isTrue);
     expect((await today()).needsReview, isTrue);

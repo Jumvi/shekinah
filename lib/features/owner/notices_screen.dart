@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../app/theme.dart';
 import '../../core/format.dart';
@@ -7,8 +8,11 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import '../../core/area.dart';
 
-/// Ce que l'équipe a fait sans attendre le propriétaire : prix réduits et quantités corrigées.
+enum _Tab { discounts, corrections, debtPayments }
+
+/// Ce que l'équipe a fait sans attendre le propriétaire : prix réduits, quantités corrigées, dettes encaissées.
 class NoticesScreen extends ConsumerStatefulWidget {
   const NoticesScreen({super.key});
 
@@ -17,7 +21,7 @@ class NoticesScreen extends ConsumerStatefulWidget {
 }
 
 class _NoticesScreenState extends ConsumerState<NoticesScreen> {
-  bool corrections = false;
+  _Tab tab = _Tab.discounts;
 
   /// Dernière visite avant celle-ci : ce qui est arrivé depuis reste marqué « Nouveau ».
   late final DateTime? lastVisit;
@@ -82,14 +86,31 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
           ]),
         );
 
+    Widget payment(DebtPayment p) => AppCard(
+          onTap: () => context.push('${areaOf(context)}/debts/${p.saleId}'),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            _header('Dette remboursée : ${p.customerName.isEmpty ? 'Client' : p.customerName}', p.createdAt),
+            Text('${names[p.shopId] ?? ''} · ${p.sellerName} · ${dayTime(p.createdAt)}',
+                style: const TextStyle(color: AppColors.muted, fontSize: 12)),
+            const SizedBox(height: 8),
+            ValueRow('Versement (${p.modeLabel})', usd(p.amount),
+                bold: true, valueColor: p.isRejected ? AppColors.muted : AppColors.success),
+            if (p.isRejected) Text('Refusé : ${p.reason}', style: const TextStyle(color: AppColors.danger)),
+          ]),
+        );
+
     Widget list<T>(AsyncValue<List<T>> value, Widget Function(T) card, String empty) => AsyncView(
           value: value,
           builder: (items) => PageBody(children: [
-            ChoiceRow<bool>(
-              options: const [false, true],
-              selected: corrections,
-              label: (c) => c ? 'Corrections de stock' : 'Réductions',
-              onSelected: (c) => setState(() => corrections = c),
+            ChoiceRow<_Tab>(
+              options: _Tab.values,
+              selected: tab,
+              label: (t) => switch (t) {
+                _Tab.discounts => 'Réductions',
+                _Tab.corrections => 'Corrections de stock',
+                _Tab.debtPayments => 'Remboursements',
+              },
+              onSelected: (t) => setState(() => tab = t),
             ),
             if (items.isEmpty) EmptyState(empty),
             if (context.isPhone)
@@ -100,10 +121,12 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
         );
 
     return Scaffold(
-      appBar: appBar('Réductions et corrections', subtitle: 'Les 100 dernières de chaque sorte'),
-      body: corrections
-          ? list(ref.watch(stockCorrectionsProvider), correction, 'Aucune correction de stock.')
-          : list(ref.watch(discountedSalesProvider), sale, 'Aucune réduction.'),
+      appBar: appBar('Réductions, corrections et remboursements', subtitle: 'Les 100 derniers de chaque sorte'),
+      body: switch (tab) {
+        _Tab.discounts => list(ref.watch(discountedSalesProvider), sale, 'Aucune réduction.'),
+        _Tab.corrections => list(ref.watch(stockCorrectionsProvider), correction, 'Aucune correction de stock.'),
+        _Tab.debtPayments => list(ref.watch(recentDebtPaymentsProvider), payment, 'Aucun remboursement de dette.'),
+      },
     );
   }
 }

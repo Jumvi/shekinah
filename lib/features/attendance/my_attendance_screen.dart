@@ -36,7 +36,11 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
 
     setState(() => busy = true);
     try {
-      final position = device.position();
+      // Hors du périmètre, le pointage n'est même pas proposé ; le serveur refuse de toute façon.
+      final position = await device.position();
+      final shop = (ref.read(shopsProvider).valueOrNull ?? const <Shop>[]).where((s) => s.id == me.shopId).firstOrNull;
+      final refusal = positionRefusal(shop, position);
+      if (refusal != null) return say(refusal);
       String? qr;
       if (ref.read(isDemoProvider)) {
         if (!await _explainDemoPunch()) return;
@@ -60,7 +64,7 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
           shopId: me.shopId ?? '',
           type: type,
           at: at,
-          position: await position,
+          position: position,
           qr: qr,
           signature: signPunch(key, uid: me.id, type: type, at: at, proof: qr),
         ),

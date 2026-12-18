@@ -69,6 +69,7 @@ function watchAll() {
   watch('stockEntries', pending('stockEntries', 'applied'), created(functions.onStockEntryCreated));
   watch('attendancePunches', pending('attendancePunches', 'applied'), created(functions.onPunchCreated));
   watch('damages', pending('damages', 'applied'), created(functions.onDamageCreated));
+  watch('debtPayments', pending('debtPayments', 'applied'), created(functions.onDebtPaymentCreated));
   watch('transfers (sortie)', pending('transfers', 'outApplied'), written(functions.onTransferWritten));
   watch('transfers (entrée)', pending('transfers', 'inApplied').where('status', '==', 'received'), written(functions.onTransferWritten));
 }

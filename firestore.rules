@@ -28,11 +28,14 @@ service cloud.firestore {
     function inMyShop(shopId) { return active() && myShop() == shopId; }
     function hasPerm(p) { return isManager() && (me().role == 'admin' || p in me().permissions); }
     function createdNow() { return request.resource.data.createdAt == request.time; }
+    // Gérant autorisé pour cette fonction, sur sa boutique ouverte (voir ManagerPermission).
+    function permIn(p, shopId) { return hasPerm(p) && shopId == myShop(); }
+    function changes(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
 
     // ---------- Comptes ----------
     match /users/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isOwner() || isAdmin()
-        || (hasPerm('attendance') && resource.data.shopId == myShop()));
+        || ((hasPerm('attendance') || hasPerm('team')) && resource.data.shopId == myShop()));
       // Création, suspension et changement de rôle passent par les Cloud Functions ; le propriétaire
       // et l'admin peuvent modifier les autorisations du gérant et les infos d'affichage.
       // L'admin change lui-même sa vue (viewRole, viewShopId), un gérant la boutique ouverte, et le
@@ -50,7 +53,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewShopId'])
           && request.resource.data.viewShopId in myShops()
         ) || (
-          isOwner() && request.auth.uid == uid
+          (isOwner() || hasPerm('notices')) && request.auth.uid == uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['noticesSeenAt'])
           && request.resource.data.noticesSeenAt == request.time
         );
@@ -107,9 +110,9 @@ service cloud.firestore {
       allow update, delete: if false;
     }
     match /attendanceDevices/{id} {
-      allow read: if isOwner();
-      // Enregistrement par la Function registerTablet ; le propriétaire peut seulement la désactiver.
-      allow update: if isOwner() && request.resource.data.active == false
+      allow read: if isOwner() || permIn('shopSettings', resource.data.shopId);
+      // Enregistrement par la Function registerTablet ; on peut seulement la désactiver.
+      allow update: if (isOwner() || permIn('shopSettings', resource.data.shopId)) && request.resource.data.active == false
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active']);
       allow create, delete: if false;
     }
@@ -118,21 +121,31 @@ service cloud.firestore {
     match /shops/{shopId} {
       allow read: if active();
       allow create, update: if isOwner() || isAdmin();
+      // Le gérant règle l'adresse et l'emplacement de sa boutique, pas son nom.
+      allow update: if permIn('shopSettings', shopId)
+        && changes(['city', 'commune', 'quartier', 'avenue', 'numero', 'lat', 'lng', 'radius']);
       allow delete: if isOwner();
     }
     match /settings/{docId} {
       allow read: if active();
       allow write: if isOwner();
+      // Taux du dollar, et nouvelles valeurs du catalogue pour un produit ajouté par le gérant.
+      allow write: if docId == 'app' && hasPerm('exchangeRate')
+        && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['usdToCdf']);
+      allow write: if docId == 'catalog' && (hasPerm('createProduct') || hasPerm('orders'))
+        && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['engines', 'brands', 'categories']);
     }
     match /products/{productId} {
       allow read: if active();
       // Le prix est unique : seul le propriétaire le fixe. Les champs calculés
       // (avgCost, totalQty) sont tenus par les Cloud Functions.
-      allow create: if isOwner()
+      allow create: if (isOwner() || hasPerm('createProduct') || hasPerm('orders'))
         && request.resource.data.avgCost == 0 && request.resource.data.totalQty == 0;
       allow update: if isOwner()
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['avgCost', 'totalQty']);
-      // Le gérant ne change que la photo.
+      // Prix unique, changé par un gérant autorisé.
+      allow update: if hasPerm('setPrice') && changes(['price', 'updatedAt']) && request.resource.data.price > 0;
+      // Sinon, le gérant ne change que la photo.
       allow update: if isManager()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photoUrl', 'updatedAt'])
         && request.resource.data.photoUrl.matches('firestore:.+');
@@ -167,7 +180,9 @@ service cloud.firestore {
     // ---------- Ventes ----------
     match /sales/{saleId} {
       allow read: if isOwner()
-        || (active() && resource.data.shopId == myShop() && (resource.data.sellerId == request.auth.uid || isManager()));
+        || (active() && resource.data.shopId == myShop() && (resource.data.sellerId == request.auth.uid || isManager()))
+        // Une dette peut être remboursée chez n'importe quel vendeur de la boutique.
+        || (inMyShop(resource.data.shopId) && resource.data.paymentMode == 'debt');
       allow create: if isSeller()
         && request.resource.data.shopId == myShop()
         && request.resource.data.sellerId == request.auth.uid
@@ -181,6 +196,21 @@ service cloud.firestore {
         // Une réduction a toujours un motif ; le serveur la recontrôle ensuite.
         && (request.resource.data.get('hasDiscount', false) == false || request.resource.data.discountReason.size() > 0)
         && !('discountChecked' in request.resource.data)
+        && createdNow();
+      allow update, delete: if false;
+    }
+    // Versement d'un client sur sa dette : appliqué par le serveur (functions/src/debt.ts).
+    match /debtPayments/{paymentId} {
+      allow read: if isOwner() || inMyShop(resource.data.shopId);
+      allow create: if isSeller()
+        && request.resource.data.shopId == myShop()
+        && request.resource.data.sellerId == request.auth.uid
+        && request.resource.data.saleId is string
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.paymentMode in ['cash', 'mobile_money']
+        && request.resource.data.applied == false
+        && !('status' in request.resource.data)
         && createdNow();
       allow update, delete: if false;
     }
@@ -200,16 +230,26 @@ service cloud.firestore {
       allow create: if active()
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.amount > 0
-        && (isOwner() || (request.resource.data.shopId == myShop() && request.resource.data.source == 'cash'));
-      allow update, delete: if isOwner();
+        && (isOwner()
+          || (request.resource.data.shopId == myShop() && request.resource.data.source == 'cash')
+          || (permIn('shopExpenses', request.resource.data.shopId) && request.resource.data.source in ['cash', 'owner'])
+          || (permIn('charges', request.resource.data.shopId) && request.resource.data.source == 'fixed'));
+      allow update: if isOwner()
+        || (permIn('shopExpenses', resource.data.shopId) && request.resource.data.shopId == myShop()
+          && resource.data.source != 'fixed' && request.resource.data.amount > 0);
+      allow delete: if isOwner() || (permIn('shopExpenses', resource.data.shopId) && resource.data.source != 'fixed');
     }
     match /fixedCharges/{chargeId} {
       allow read, write: if isOwner();
+      // Le bénéfice prévu d'une commande se calcule avec le total des charges.
+      allow read: if hasPerm('orders') || permIn('charges', resource.data.shopId);
+      allow update: if permIn('charges', resource.data.shopId) && changes(['paidMonths']);
     }
 
     // ---------- Demandes à valider ----------
     match /requests/{requestId} {
-      allow read: if isOwner() || (active() && resource.data.createdBy == request.auth.uid);
+      allow read: if isOwner() || (active() && resource.data.createdBy == request.auth.uid)
+        || permIn('approveRequests', resource.data.shopId);
       allow create: if active()
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.shopId == myShop()
@@ -229,7 +269,8 @@ service cloud.firestore {
       allow read: if isOwner() || hasPerm('orders') || (active() && resource.data.createdBy == request.auth.uid);
       allow create: if active() && request.resource.data.shopId == myShop()
         && request.resource.data.createdBy == request.auth.uid;
-      allow update: if isOwner();
+      // Passe à « commandé » quand une commande fournisseur la sert.
+      allow update: if isOwner() || (hasPerm('orders') && changes(['status']));
       allow delete: if false;
     }
     match /customerOrders/{id} {
@@ -240,8 +281,11 @@ service cloud.firestore {
       allow delete: if false;
     }
     match /supplierOrders/{id} {
-      allow read: if isOwner() || hasPerm('orders') || (isStockStaff() && resource.data.destShopId == myShop());
-      allow create: if isOwner();
+      allow read: if isOwner()
+        || (isStockStaff() && (resource.data.get('destShopId', '') == myShop() || myShop() in resource.data.get('destShopIds', [])));
+      // Un gérant commande pour sa seule boutique.
+      allow create: if isOwner()
+        || (hasPerm('orders') && request.resource.data.destShopIds == [myShop()] && request.resource.data.status == 'sent');
       allow update: if isOwner();
       allow delete: if false;
     }
@@ -249,8 +293,8 @@ service cloud.firestore {
     // Bénéfice prévu, figé à la commande. Séparé de supplierOrders, que le magasin peut lire :
     // il contient le total des loyers et des salaires.
     match /supplierOrderEstimates/{id} {
-      allow read: if isOwner();
-      allow create: if isOwner() && createdNow();
+      allow read: if isOwner() || (hasPerm('orders') && myShop() in resource.data.get('shopIds', []));
+      allow create: if (isOwner() || (hasPerm('orders') && request.resource.data.shopIds == [myShop()])) && createdNow();
       allow update, delete: if false;
     }
 

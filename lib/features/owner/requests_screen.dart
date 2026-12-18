@@ -61,7 +61,11 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final requests = ref.watch(pendingRequestsProvider);
+    final me = ref.watch(meProvider);
+    // Un gérant ne valide ni les changements de gérant, ni ses propres demandes.
+    final requests = ref.watch(pendingRequestsProvider).whenData((all) => me.isOwner
+        ? all
+        : all.where((r) => r.type != 'manager_change' && r.createdBy != me.id).toList());
     final names = ref.watch(shopNamesProvider);
     return Scaffold(
       appBar: appBar('Demandes', subtitle: '${requests.valueOrNull?.length ?? 0} en attente de votre décision'),
@@ -106,7 +110,7 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen> {
           ];
           return PageBody(children: [
             ChoiceRow<String?>(
-              options: const [null, 'return', 'debt', 'exchange', 'manager_change'],
+              options: [null, 'return', 'debt', 'exchange', if (me.isOwner) 'manager_change'],
               selected: type,
               label: (t) => switch (t) {
                 null => 'Toutes',

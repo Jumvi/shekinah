@@ -6,6 +6,7 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import 'shop_location_screen.dart';
 
 /// Propriétaire et super admin : créer et renommer les boutiques.
 class ShopsScreen extends ConsumerWidget {
@@ -19,7 +20,13 @@ class ShopsScreen extends ConsumerWidget {
           padding: const EdgeInsets.only(right: 12),
           child: FilledButton.icon(
             style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
-            onPressed: () => showShopDialog(context),
+            onPressed: () async {
+              final id = await showShopDialog(context);
+              if (id == null || !context.mounted) return;
+              // Une nouvelle boutique se place tout de suite sur la carte.
+              final shop = (ref.read(shopsProvider).valueOrNull ?? const <Shop>[]).where((s) => s.id == id).firstOrNull;
+              if (shop != null) await openShopLocation(context, shop);
+            },
             icon: const Icon(Icons.add_business_outlined),
             label: const Text('Ajouter'),
           ),
@@ -38,16 +45,28 @@ class ShopsScreen extends ConsumerWidget {
                   ListTile(
                     leading: const Icon(Icons.storefront_outlined, color: AppColors.navy),
                     title: Text(s.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: s.city.isEmpty ? null : Text(s.city),
-                    trailing: const Icon(Icons.edit_outlined),
+                    subtitle: Text(
+                      [
+                        s.address.isEmpty ? 'Adresse non renseignée' : s.address,
+                        s.hasLocation ? 'sur la carte' : 'pas encore placée sur la carte',
+                      ].join(' · '),
+                    ),
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(
+                        tooltip: 'Adresse et emplacement',
+                        icon: Icon(Icons.map_outlined, color: s.hasLocation ? AppColors.navy : AppColors.warning),
+                        onPressed: () => openShopLocation(context, s),
+                      ),
+                      const Icon(Icons.edit_outlined),
+                    ]),
                     onTap: () => showShopDialog(context, shop: s),
                   ),
                 ],
               ]),
             ),
           const InfoNote(
-            text: 'L’emplacement, l’horaire et la tablette de pointage se règlent ensuite, côté propriétaire, '
-                'dans Présences › Horaires et emplacements.',
+            text: 'Touchez l’icône de carte pour saisir l’adresse et placer la boutique : le pointage n’est '
+                'accepté que dans le rayon autour de ce point. L’horaire et la tablette se règlent dans Présences.',
           ),
         ]),
       ),

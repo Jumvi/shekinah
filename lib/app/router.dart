@@ -19,11 +19,13 @@ import '../features/owner/order_screens.dart';
 import '../features/owner/shops_screen.dart';
 import '../features/owner/stock_screens.dart';
 import '../features/profile/profile_screen.dart';
+import '../features/seller/debt_screens.dart';
 import '../features/seller/pos_screens.dart';
 import '../features/seller/seller_screens.dart';
 import '../features/shell/adaptive_shell.dart';
 import '../features/stock/stock_screens.dart';
 import '../models/models.dart';
+import '../core/widgets.dart';
 
 String homeFor(Role role) => switch (role) {
       Role.admin => '/admin',
@@ -82,6 +84,8 @@ final routerProvider = Provider<GoRouter>((ref) {
             ),
             GoRoute(path: 'requests', builder: (_, __) => const RequestsScreen()),
             GoRoute(path: 'notices', builder: (_, __) => const NoticesScreen()),
+            GoRoute(path: 'debts', builder: (_, __) => const DebtsScreen(basePath: '/owner')),
+            GoRoute(path: 'debts/:id', builder: (_, s) => DebtDetailScreen(saleId: s.pathParameters['id']!)),
             GoRoute(path: 'more', builder: (_, __) => const MoreScreen()),
             GoRoute(path: 'users', builder: (_, __) => const UsersScreen()),
             GoRoute(path: 'users/new', builder: (_, __) => const UserFormScreen()),
@@ -94,6 +98,10 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(
               path: 'orders/:id',
               builder: (_, s) => SupplierOrderDetailScreen(orderId: s.pathParameters['id']!),
+            ),
+            GoRoute(
+              path: 'orders/:id/receive/:shopId',
+              builder: (_, s) => StockEntryScreen(orderId: s.pathParameters['id'], shopId: s.pathParameters['shopId']),
             ),
           ]),
           GoRoute(path: '/seller', builder: (_, __) => const PosScreen(), routes: [
@@ -108,13 +116,15 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(path: 'customer-order', builder: (_, __) => const CustomerOrderScreen()),
             GoRoute(path: 'expense', builder: (_, __) => const AddExpenseScreen()),
             GoRoute(path: 'requests', builder: (_, __) => const MyRequestsScreen()),
+            GoRoute(path: 'debts', builder: (_, __) => const DebtsScreen(basePath: '/seller')),
+            GoRoute(path: 'debts/:id', builder: (_, s) => DebtDetailScreen(saleId: s.pathParameters['id']!)),
           ]),
           GoRoute(path: '/stock', builder: (_, __) => const StockHomeScreen(), routes: [
             GoRoute(
               path: 'product/:id',
               builder: (_, s) => ProductDetailScreen(productId: s.pathParameters['id']!),
             ),
-            GoRoute(path: 'entry', builder: (_, __) => const StockEntryScreen()),
+            GoRoute(path: 'entry', builder: (_, s) => StockEntryScreen(orderId: s.uri.queryParameters['order'])),
             GoRoute(path: 'transfer', builder: (_, __) => const TransferScreen()),
             GoRoute(path: 'attendance', builder: (_, __) => const MyAttendanceScreen()),
             GoRoute(path: 'team', builder: (_, __) => const TeamAttendanceScreen()),
@@ -122,7 +132,27 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(path: 'profile', builder: (_, __) => const ProfileScreen()),
             GoRoute(path: 'damaged', builder: (_, __) => const DamagedScreen()),
             GoRoute(path: 'expense', builder: (_, __) => const AddExpenseScreen()),
-            GoRoute(path: 'propose', builder: (_, __) => const ProposeProductScreen()),
+            GoRoute(path: 'propose', builder: (_, __) => const _Gate(ManagerPermission.createProduct, ProductFormScreen())),
+            // Fonctions du propriétaire ouvertes au gérant ; chaque écran et les règles vérifient l'autorisation.
+            GoRoute(path: 'approvals', builder: (_, __) => const _Gate(ManagerPermission.approveRequests, RequestsScreen())),
+            GoRoute(path: 'debts', builder: (_, __) => const _Gate(ManagerPermission.debts, DebtsScreen(basePath: '/stock'))),
+            GoRoute(path: 'debts/:id', builder: (_, s) => _Gate(ManagerPermission.debts, DebtDetailScreen(saleId: s.pathParameters['id']!))),
+            GoRoute(path: 'notices', builder: (_, __) => const _Gate(ManagerPermission.notices, NoticesScreen())),
+            GoRoute(path: 'expenses', builder: (_, __) => const _Gate(ManagerPermission.shopExpenses, ExpensesScreen())),
+            GoRoute(path: 'expenses/new', builder: (_, __) => const AddExpenseScreen()),
+            GoRoute(path: 'charges', builder: (_, __) => const _Gate(ManagerPermission.charges, FixedChargesScreen())),
+            GoRoute(path: 'orders', builder: (_, __) => const _Gate(ManagerPermission.orders, SupplierOrdersListScreen())),
+            GoRoute(path: 'orders/:id', builder: (_, s) => _Gate(ManagerPermission.orders, SupplierOrderDetailScreen(orderId: s.pathParameters['id']!))),
+            GoRoute(
+              path: 'orders/:id/receive/:shopId',
+              builder: (_, s) => StockEntryScreen(orderId: s.pathParameters['id'], shopId: s.pathParameters['shopId']),
+            ),
+            GoRoute(path: 'stock/order', builder: (_, __) => const _Gate(ManagerPermission.orders, SupplierOrderScreen())),
+            GoRoute(path: 'stock/alerts', builder: (_, __) => const _Gate(ManagerPermission.orders, StockAlertsScreen())),
+            GoRoute(path: 'stock/product/:id', builder: (_, s) => ProductDetailScreen(productId: s.pathParameters['id']!)),
+            GoRoute(path: 'users', builder: (_, __) => const _Gate(ManagerPermission.team, UsersScreen())),
+            GoRoute(path: 'users/new', builder: (_, __) => const _Gate(ManagerPermission.team, UserFormScreen())),
+            GoRoute(path: 'attendance/settings', builder: (_, __) => const _Gate(ManagerPermission.shopSettings, AttendanceSettingsScreen())),
             GoRoute(path: 'dashboard', builder: (_, __) => const ManagerDashboardScreen()),
             GoRoute(path: 'requests', builder: (_, __) => const MyRequestsScreen()),
           ]),
@@ -138,4 +168,18 @@ class _RouterRefresh extends ChangeNotifier {
   _RouterRefresh(Ref ref) {
     ref.listen(currentProfileProvider, (_, __) => notifyListeners());
   }
+}
+
+/// Écran du propriétaire ouvert au gérant : affiché seulement si cette fonction lui est autorisée.
+/// Les règles Firestore et le serveur vérifient de toute façon.
+class _Gate extends ConsumerWidget {
+  const _Gate(this.permission, this.child);
+
+  final String permission;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => ref.watch(meProvider).can(permission)
+      ? child
+      : Scaffold(appBar: appBar('Non autorisé'), body: const EmptyState('Fonction non autorisée par le propriétaire.'));
 }

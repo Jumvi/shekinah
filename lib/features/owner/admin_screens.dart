@@ -11,6 +11,7 @@ import '../../data/providers.dart';
 import '../../models/models.dart';
 import 'shops_screen.dart';
 import 'staff_dialogs.dart';
+import '../../core/area.dart';
 
 // ---------------------------------------------------------------------------
 // Menu « Plus »
@@ -60,10 +61,13 @@ class MoreScreen extends ConsumerWidget {
             item('Commandes fournisseurs', 'Suivi des commandes envoyées', Icons.local_shipping_outlined,
                 () => context.push('/owner/orders')),
             const Divider(),
-            item('Réductions et corrections', 'Prix réduits et quantités corrigées par l’équipe', Icons.sell_outlined,
-                () => context.push('/owner/notices')),
+            item('Dettes clients', 'Ce que les clients doivent encore', Icons.account_balance_wallet_outlined,
+                () => context.push('/owner/debts')),
             const Divider(),
-            item('Taux du dollar', '1 USD = ${integer(rate)} FC', Icons.currency_exchange, () => _editRate(context, ref, rate)),
+            item('Réductions, corrections et remboursements', 'Ce que l’équipe a fait sans attendre votre accord',
+                Icons.sell_outlined, () => context.push('/owner/notices')),
+            const Divider(),
+            item('Taux du dollar', '1 USD = ${integer(rate)} FC', Icons.currency_exchange, () => editUsdRate(context, ref)),
             if (!ref.watch(isDemoProvider)) ...[
               const Divider(),
               item('Mode test', 'Essayer l’application avec des données fictives', Icons.science_outlined,
@@ -79,27 +83,29 @@ class MoreScreen extends ConsumerWidget {
       ]),
     );
   }
+}
 
-  Future<void> _editRate(BuildContext context, WidgetRef ref, double current) async {
-    final c = TextEditingController(text: current.toStringAsFixed(0));
-    final value = await showDialog<double>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Taux du dollar'),
-        content: TextField(
-          controller: c,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(labelText: 'Francs congolais pour 1 USD', suffixText: 'FC'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
-          TextButton(onPressed: () => Navigator.pop(ctx, parseAmount(c.text)), child: const Text('Enregistrer')),
-        ],
+/// Taux du dollar : le propriétaire, ou un gérant autorisé.
+Future<void> editUsdRate(BuildContext context, WidgetRef ref) async {
+  final current = ref.read(usdToCdfProvider);
+  final c = TextEditingController(text: current.toStringAsFixed(0));
+  final value = await showDialog<double>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Taux du dollar'),
+      content: TextField(
+        controller: c,
+        keyboardType: TextInputType.number,
+        decoration: const InputDecoration(labelText: 'Francs congolais pour 1 USD', suffixText: 'FC'),
       ),
-    );
-    if (value != null && value > 0 && context.mounted) {
-      await runAction(context, () => ref.read(repositoryProvider).setUsdToCdf(value), success: 'Taux enregistré.');
-    }
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+        TextButton(onPressed: () => Navigator.pop(ctx, parseAmount(c.text)), child: const Text('Enregistrer')),
+      ],
+    ),
+  );
+  if (value != null && value > 0 && context.mounted) {
+    await runAction(context, () => ref.read(repositoryProvider).setUsdToCdf(value), success: 'Taux enregistré.');
   }
 }
 
@@ -121,7 +127,7 @@ class UsersScreen extends ConsumerWidget {
           padding: const EdgeInsets.only(right: 12),
           child: FilledButton.icon(
             style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
-            onPressed: () => context.push('/owner/users/new'),
+            onPressed: () => context.push('${areaOf(context)}/users/new'),
             icon: const Icon(Icons.person_add_alt),
             label: const Text('Ajouter'),
           ),
@@ -132,8 +138,8 @@ class UsersScreen extends ConsumerWidget {
         builder: (list) {
           Widget toggle(UserProfile u) {
             if (u.id == me.id) return const Tag('Vous', tone: Tone.neutral);
-            // Les comptes propriétaire et super admin sont gérés par le super admin.
-            if (u.realRole == Role.admin || u.realRole == Role.owner) {
+            // Les comptes propriétaire et super admin sont gérés par le super admin ; un gérant ne gère que son équipe.
+            if (u.realRole == Role.admin || u.realRole == Role.owner || (!me.isOwner && !me.isAdmin && u.realRole == Role.manager)) {
               return Tag(u.active ? 'Actif' : 'Suspendu', tone: u.active ? Tone.success : Tone.danger);
             }
             return Switch(
@@ -148,7 +154,8 @@ class UsersScreen extends ConsumerWidget {
 
           // Code de connexion et téléphone, pour les comptes que l'on peut gérer.
           Widget actions(UserProfile u) {
-            final protected = u.realRole == Role.admin || u.realRole == Role.owner;
+            final protected =
+                u.realRole == Role.admin || u.realRole == Role.owner || (!me.isOwner && !me.isAdmin && u.realRole == Role.manager);
             if (u.id == me.id || protected || !u.active) return toggle(u);
             return Row(mainAxisSize: MainAxisSize.min, children: [
               if (!u.activated) const Tag('Jamais connecté', tone: Tone.warning),
@@ -164,7 +171,8 @@ class UsersScreen extends ConsumerWidget {
                 itemBuilder: (_) => [
                   const PopupMenuItem(value: 'code', child: Text('Nouveau code de connexion')),
                   if (!u.activated) const PopupMenuItem(value: 'email', child: Text('Corriger l’e-mail')),
-                  if (u.realRole == Role.manager) const PopupMenuItem(value: 'shops', child: Text('Boutiques du gérant')),
+                  if (u.realRole == Role.manager && (me.isOwner || me.isAdmin))
+                    const PopupMenuItem(value: 'shops', child: Text('Boutiques du gérant')),
                   if (u.phoneLinked) const PopupMenuItem(value: 'phone', child: Text('Retirer son téléphone de pointage')),
                 ],
               ),
@@ -260,7 +268,11 @@ class _UserFormScreenState extends ConsumerState<UserFormScreen> {
   @override
   Widget build(BuildContext context) {
     final shops = ref.watch(shopsProvider).valueOrNull ?? const <Shop>[];
-    final isAdmin = ref.watch(meProvider).isAdmin;
+    final me = ref.watch(meProvider);
+    final isAdmin = me.isAdmin;
+    // Un gérant autorisé ajoute des vendeurs et des magasiniers à sa boutique, rien d'autre.
+    final manager = me.role == Role.manager && !isAdmin;
+    if (manager) shopId = me.shopId;
     final needsShop = shopRoles.contains(role);
     return Scaffold(
       appBar: appBar('Ajouter un utilisateur', subtitle: 'Le rôle décide de ce qu’il voit'),
@@ -281,12 +293,18 @@ class _UserFormScreenState extends ConsumerState<UserFormScreen> {
           TextFormField(controller: _phone, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Téléphone')),
           const SectionTitle('Rôle'),
           ChoiceRow<Role>(
-            options: isAdmin ? Role.values.reversed.toList() : const [Role.seller, Role.storekeeper, Role.manager],
+            options: isAdmin
+                ? Role.values.reversed.toList()
+                : manager
+                    ? const [Role.seller, Role.storekeeper]
+                    : const [Role.seller, Role.storekeeper, Role.manager],
             selected: role,
             label: roleLabel,
             onSelected: (r) => setState(() => role = r),
           ),
-          if (needsShop) ...[
+          if (manager)
+            InfoNote(text: 'Boutique : ${ref.watch(shopNamesProvider)[me.shopId] ?? ''}.')
+          else if (needsShop) ...[
             if (role == Role.manager) ...[
               const SectionTitle('Boutiques'),
               ShopsPicker(selected: shopIds, onChanged: (v) => setState(() => shopIds = v)),
@@ -377,8 +395,9 @@ class _PermissionsScreenState extends ConsumerState<PermissionsScreen> {
       appBar: appBar('Autorisations du gérant'),
       body: PageBody(maxWidth: 680, children: [
         const InfoNote(
-          text: 'Une fonction autorisée apparaît chez le gérant. Ce qu’il y fait arrive dans Demandes '
-              'et ne s’applique qu’après votre validation.',
+          text: 'Cochez ce que le gérant peut faire en votre absence. Tout s’applique à sa boutique ouverte, '
+              'sans attendre votre validation, sauf le taux du dollar qui vaut pour toutes. '
+              'Les autorisations, les boutiques et les comptes gérant restent à vous.',
         ),
         if (managers.isEmpty)
           const EmptyState('Aucun gérant actif. Créez d’abord un compte avec le rôle Gérant.')
@@ -394,6 +413,14 @@ class _PermissionsScreenState extends ConsumerState<PermissionsScreen> {
               draft = null;
             }),
           ),
+          Wrap(spacing: 8, children: [
+            TextButton(
+              onPressed: () => setState(() => draft = ManagerPermission.all.toSet()),
+              child: const Text('Tout autoriser'),
+            ),
+            TextButton(onPressed: () => setState(() => draft = <String>{}), child: const Text('Tout retirer')),
+            Text('${perms.length} sur ${ManagerPermission.all.length}', style: const TextStyle(color: AppColors.muted)),
+          ]),
           Card(
             child: Column(children: [
               for (final p in ManagerPermission.all)
@@ -440,7 +467,9 @@ class FixedChargesScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: appBar('Salaires et charges', subtitle: 'Mois en cours : $month', actions: [
-        IconButton(tooltip: 'Ajouter une charge', icon: const Icon(Icons.add), onPressed: () => _edit(context, ref, null)),
+        // Créer ou changer une charge reste au propriétaire ; le gérant autorisé la marque payée.
+        if (me.isOwner)
+          IconButton(tooltip: 'Ajouter une charge', icon: const Icon(Icons.add), onPressed: () => _edit(context, ref, null)),
       ]),
       body: AsyncView(
         value: charges,
@@ -459,13 +488,15 @@ class FixedChargesScreen extends ConsumerWidget {
                     ListTile(
                       title: Text(c.label, style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text(c.shopId == null ? 'Toutes les boutiques' : (names[c.shopId] ?? '')),
-                      onTap: () => _edit(context, ref, c),
+                      onTap: me.isOwner ? () => _edit(context, ref, c) : null,
                       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                         Text(usd(c.amount), style: const TextStyle(fontWeight: FontWeight.w600)),
                         const SizedBox(width: 12),
                         c.isPaid(month)
                             ? const Tag('Payé', tone: Tone.success)
-                            : TextButton(
+                            : !me.isOwner && c.shopId != me.shopId
+                                ? const Tag('À payer', tone: Tone.warning)
+                                : TextButton(
                                 onPressed: () => runAction(
                                   context,
                                   () => ref.read(repositoryProvider).payFixedCharge(c, month, me),

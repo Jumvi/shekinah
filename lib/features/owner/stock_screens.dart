@@ -12,7 +12,7 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
-import '../stock/stock_screens.dart' show proposePrice;
+import '../../core/area.dart';
 
 // ---------------------------------------------------------------------------
 // Liste du stock (toutes boutiques)
@@ -273,15 +273,14 @@ class ProductDetailScreen extends ConsumerWidget {
             AppCard(
               child: Column(children: [
                 ValueRow('Prix de vente (toutes boutiques)', usd(p.price), bold: true),
-                if (me.isOwner) ...[
+                if (me.can(ManagerPermission.viewCosts)) ...[
                   ValueRow('Coût de revient', usd(p.avgCost)),
                   ValueRow('Marge par pièce', '${usd(p.margin)} (${percent(p.marginRate)})',
                       valueColor: p.margin >= 0 ? AppColors.success : AppColors.danger),
+                ],
+                if (me.can(ManagerPermission.setPrice)) ...[
                   const SizedBox(height: 8),
                   OutlinedButton(onPressed: () => showSetPriceDialog(context, ref, p), child: const Text('Modifier le prix')),
-                ] else if (me.can(ManagerPermission.setPrice)) ...[
-                  const SizedBox(height: 8),
-                  OutlinedButton(onPressed: () => proposePrice(context, ref, me, p), child: const Text('Proposer un prix')),
                 ],
               ]),
             ),
@@ -442,6 +441,7 @@ class _AdjustStockDialogState extends ConsumerState<_AdjustStockDialog> {
 
 /// Fixer le prix de vente : unique pour toutes les boutiques.
 Future<void> showSetPriceDialog(BuildContext context, WidgetRef ref, Product p) async {
+  final costs = ref.read(meProvider).can(ManagerPermission.viewCosts);
   final controller = TextEditingController(text: p.price.toStringAsFixed(2));
   await showDialog<void>(
     context: context,
@@ -453,7 +453,7 @@ Future<void> showSetPriceDialog(BuildContext context, WidgetRef ref, Product p) 
         content: SizedBox(
           width: 420,
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            ValueRow('Coût de revient', usd(p.avgCost)),
+            if (costs) ValueRow('Coût de revient', usd(p.avgCost)),
             ValueRow('Prix actuel', usd(p.price)),
             const SizedBox(height: 12),
             TextField(
@@ -464,8 +464,9 @@ Future<void> showSetPriceDialog(BuildContext context, WidgetRef ref, Product p) 
               onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 8),
-            Text('Marge : ${usd(margin)} par pièce${price > 0 ? ' (${percent(margin / price)})' : ''}',
-                style: TextStyle(color: margin >= 0 ? AppColors.success : AppColors.danger, fontWeight: FontWeight.w500)),
+            if (costs)
+              Text('Marge : ${usd(margin)} par pièce${price > 0 ? ' (${percent(margin / price)})' : ''}',
+                  style: TextStyle(color: margin >= 0 ? AppColors.success : AppColors.danger, fontWeight: FontWeight.w500)),
             const SizedBox(height: 8),
             const InfoNote(text: 'Le prix est le même dans toutes les boutiques et s’applique dès l’enregistrement.'),
           ]),
@@ -589,6 +590,8 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
           unitCost: parseAmount(_cost.text),
           photo: bytes ?? draft.photo,
           demandedIds: draft.demandedIds,
+          // Une répartition reste valable tant que la quantité totale ne change pas.
+          byShop: int.parse(_qty.text.trim()) == draft.qty ? draft.byShop : const {},
         ),
       );
       return;
@@ -652,7 +655,13 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
                   'Si c’est la même pièce, revenez en arrière et choisissez-la dans le catalogue.',
               tone: Tone.warning,
             ),
-          TextFormField(controller: _ref, decoration: const InputDecoration(labelText: 'Référence')),
+          TextFormField(
+            controller: _ref,
+            decoration: const InputDecoration(
+              labelText: 'Référence (facultatif)',
+              helperText: 'Laissez vide si vous ne la connaissez pas ; elle pourra être ajoutée plus tard.',
+            ),
+          ),
           if (forOrder) ...[
             TextFormField(
               controller: _qty,
@@ -690,7 +699,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
                 ? 'Photo : ${photo!.name}'
                 : widget.draft?.photo != null
                     ? 'Changer la photo'
-                    : 'Ajouter une photo'),
+                    : 'Ajouter une photo (facultatif)'),
             onPressed: () async {
               final picked = await pickProductPhoto(context);
               if (picked != null && mounted) setState(() => photo = picked);
@@ -734,7 +743,7 @@ class StockAlertsScreen extends ConsumerWidget {
           if (list.isEmpty) const EmptyState('Aucune rupture à signaler.'),
           for (final a in list)
             AppCard(
-              onTap: () => context.push('/owner/stock/product/${a.productId}'),
+              onTap: () => context.push('${areaOf(context)}/stock/product/${a.productId}'),
               child: Row(children: [
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -748,7 +757,7 @@ class StockAlertsScreen extends ConsumerWidget {
                 ),
               ]),
             ),
-          FilledButton(onPressed: () => context.push('/owner/stock/order'), child: const Text('Préparer une commande')),
+          FilledButton(onPressed: () => context.push('${areaOf(context)}/stock/order'), child: const Text('Préparer une commande')),
         ]),
       ),
     );

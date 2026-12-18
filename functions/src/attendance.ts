@@ -108,7 +108,18 @@ export interface PunchCheck {
   hasPhoto: boolean;
 }
 
-/** Ce que le gérant doit vérifier. Rien de tout cela ne refuse le pointage. */
+/**
+ * Pointage impossible : la boutique est placée sur la carte et l'employé est hors du rayon,
+ * sans position GPS, ou avec une position simulée. Null si le pointage peut être enregistré.
+ */
+export function punchRefusal(flags: string[]): string | null {
+  if (flags.includes('mocked')) return 'Position simulée : désactivez toute application de fausse localisation.';
+  if (flags.includes('noGps')) return 'Position GPS introuvable : activez la localisation et réessayez dans la boutique.';
+  if (flags.includes('far')) return 'Vous êtes hors du périmètre de la boutique : pointez sur place.';
+  return null;
+}
+
+/** Ce que le gérant doit vérifier ; voir `punchRefusal` pour ce qui refuse le pointage. */
 export function punchFlags(c: PunchCheck): {flags: string[]; distance: number | null} {
   const flags: string[] = [];
   let distance: number | null = null;

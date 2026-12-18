@@ -10,7 +10,9 @@ import * as logger from 'firebase-functions/logger';
 import {onSchedule} from 'firebase-functions/v2/scheduler';
 
 import * as attendance from './attendance';
-import {ALERT_MIN_DAYS, ALERT_WINDOW_DAYS, MANAGER_PERMISSIONS, REGION, ROLES, Role, TIME_ZONE} from './config';
+import {ALERT_MIN_DAYS, ALERT_WINDOW_DAYS, MANAGER_PERMISSIONS, ManagerPermission, REGION, ROLES, Role, TIME_ZONE} from './config';
+import {applyDebtPayment} from './debt';
+import {orderReception} from './orders';
 import {ShopFigures, computeProfit} from './profit';
 import {StockLine, activeShop, aggregateLines, assignedShops, newAverageCost, saleDiscount, stockAlert, stockCorrection} from './stock';
 
@@ -194,10 +196,17 @@ export const onStockEntryCreated = onDocumentCreated('stockEntries/{entryId}', a
     guardField: 'applied',
   });
   if (applied && d.supplierOrderId) {
-    await db.collection('supplierOrders').doc(d.supplierOrderId).update({
-      status: 'received',
-      receivedAt: FieldValue.serverTimestamp(),
-      stockEntryId: snap.id,
+    // Une commande répartie est reçue quand chaque boutique a réceptionné sa part.
+    const ref = db.collection('supplierOrders').doc(d.supplierOrderId);
+    await db.runTransaction(async (tx) => {
+      const order = await tx.get(ref);
+      if (!order.exists) return;
+      const update = orderReception(order.data()!, d.shopId);
+      tx.update(ref, {
+        ...update,
+        stockEntryIds: FieldValue.arrayUnion(snap.id),
+        ...(update.status === 'received' ? {receivedAt: FieldValue.serverTimestamp()} : {}),
+      });
     });
   }
 });
@@ -215,6 +224,40 @@ export const onDamageCreated = onDocumentCreated('damages/{damageId}', async (ev
     lines: [{productId: d.productId, qty: -Math.abs(Number(d.qty))}],
     source: snap.ref,
     guardField: 'applied',
+  });
+});
+
+/** Versement d'un client sur sa dette : appliqué tout de suite, le propriétaire en est informé. */
+export const onDebtPaymentCreated = onDocumentCreated('debtPayments/{paymentId}', async (event) => {
+  const snap = event.data;
+  if (!snap) return;
+  await db.runTransaction(async (tx) => {
+    const payment = await tx.get(snap.ref);
+    if (!payment.exists || payment.get('applied') === true) return;
+    const p = payment.data()!;
+    const saleSnap = p.saleId ? await tx.get(db.collection('sales').doc(String(p.saleId))) : null;
+    const sale = saleSnap?.exists ? saleSnap.data()! : null;
+    const r = !sale
+      ? ({ok: false, reason: 'Vente à crédit introuvable.'} as const)
+      : sale.shopId !== p.shopId
+        ? ({ok: false, reason: 'Cette dette appartient à une autre boutique.'} as const)
+        : applyDebtPayment(sale.status === 'completed' ? sale.debt : null, Number(p.amount));
+    if (!r.ok || !saleSnap) {
+      tx.update(snap.ref, {applied: true, status: 'rejected', reason: r.ok ? '' : r.reason, appliedAt: FieldValue.serverTimestamp()});
+      return;
+    }
+
+    tx.update(saleSnap.ref, {
+      'debt.paid': r.paid,
+      'debt.lastPaymentAt': FieldValue.serverTimestamp(),
+      ...(r.settled ? {'debt.status': 'paid', 'debt.paidAt': FieldValue.serverTimestamp()} : {}),
+    });
+    tx.update(snap.ref, {
+      applied: true,
+      status: 'applied',
+      remainingAfter: r.remaining,
+      appliedAt: FieldValue.serverTimestamp(),
+    });
   });
 });
 
@@ -284,12 +327,6 @@ async function requireCaller(req: CallableRequest): Promise<Caller> {
   };
 }
 
-async function requireOwner(req: CallableRequest): Promise<Caller> {
-  const c = await requireCaller(req);
-  if (c.role !== 'owner') throw new HttpsError('permission-denied', 'Réservé au propriétaire.');
-  return c;
-}
-
 /** Gestion des comptes : le propriétaire (dans son rôle) ou un admin (quelle que soit sa vue). */
 async function requireOwnerOrAdmin(req: CallableRequest): Promise<Caller> {
   const c = await requireCaller(req);
@@ -305,9 +342,30 @@ async function requireAdmin(req: CallableRequest): Promise<Caller> {
 
 const SHOP_ROLES: Role[] = ['manager', 'storekeeper', 'seller'];
 
-/** Le propriétaire valide ou rejette une demande ; l'effet est appliqué ici. */
+/** Gérant à qui le propriétaire a ouvert cette fonction ; il n'agit que sur sa boutique ouverte. */
+function managerCan(c: Caller, permission: ManagerPermission): boolean {
+  return c.role === 'manager' && c.shopId !== null && c.permissions.includes(permission);
+}
+
+/** Propriétaire, ou gérant autorisé pour cette fonction. */
+async function requireOwnerOr(req: CallableRequest, permission: ManagerPermission): Promise<Caller> {
+  const c = await requireCaller(req);
+  if (c.role !== 'owner' && !managerCan(c, permission)) throw new HttpsError('permission-denied', 'Non autorisé.');
+  return c;
+}
+
+/** Comptes : le propriétaire, un admin, ou un gérant autorisé pour son équipe. */
+async function requireTeamManager(req: CallableRequest): Promise<Caller> {
+  const c = await requireCaller(req);
+  if (c.realRole !== 'admin' && c.role !== 'owner' && !managerCan(c, 'team')) {
+    throw new HttpsError('permission-denied', 'Réservé au propriétaire.');
+  }
+  return c;
+}
+
+/** Le propriétaire, ou un gérant autorisé pour sa boutique, valide ou rejette une demande ; l'effet est appliqué ici. */
 export const decideRequest = onCall(async (req) => {
-  const owner = await requireOwner(req);
+  const owner = await requireOwnerOr(req, 'approveRequests');
   const {requestId, approve, note} = req.data as {requestId: string; approve: boolean; note?: string};
   if (!requestId || typeof approve !== 'boolean') throw new HttpsError('invalid-argument', 'requestId et approve requis.');
 
@@ -317,6 +375,11 @@ export const decideRequest = onCall(async (req) => {
     if (!snap.exists) throw new HttpsError('not-found', 'Demande introuvable.');
     const r = snap.data()!;
     if (r.status !== 'pending') throw new HttpsError('failed-precondition', 'Demande déjà traitée.');
+    if (owner.role === 'manager') {
+      if (r.shopId !== owner.shopId) throw new HttpsError('permission-denied', 'Cette demande n’est pas de votre boutique.');
+      if (r.createdBy === owner.uid) throw new HttpsError('permission-denied', 'Vous ne pouvez pas valider votre propre demande.');
+      if (r.type === 'manager_change') throw new HttpsError('permission-denied', 'Réservé au propriétaire.');
+    }
     const p = r.payload ?? {};
 
     // Lectures avant écritures (règle des transactions Firestore).
@@ -397,13 +460,18 @@ export const decideRequest = onCall(async (req) => {
 
 /** Le propriétaire crée le compte d'un membre de l'équipe ; l'admin peut aussi créer propriétaires et admins. */
 export const createStaffUser = onCall(async (req) => {
-  const caller = await requireOwnerOrAdmin(req);
+  const caller = await requireTeamManager(req);
   const {name, password, phone, role} = req.data as Record<string, string>;
   const email = String(req.data?.email ?? '').trim();
   if (!name || !email || !role) throw new HttpsError('invalid-argument', 'Champs manquants.');
   if (!ROLES.includes(role as Role)) throw new HttpsError('invalid-argument', 'Rôle invalide.');
   if (caller.realRole !== 'admin' && !SHOP_ROLES.includes(role as Role)) {
     throw new HttpsError('permission-denied', 'Seul le super admin crée des propriétaires ou des admins.');
+  }
+  // Un gérant n'ajoute que des vendeurs et des magasiniers, dans sa boutique.
+  if (caller.role === 'manager' && caller.realRole !== 'admin') {
+    if (!['seller', 'storekeeper'].includes(role)) throw new HttpsError('permission-denied', 'Seul le propriétaire crée un gérant.');
+    req.data = {...req.data, shopId: caller.shopId, shopIds: [caller.shopId]};
   }
   // Sans mot de passe, la personne active son compte avec le code à 6 chiffres. Les anciennes versions
   // de l'application envoient encore un mot de passe provisoire.
@@ -464,7 +532,7 @@ export const setManagerShops = onCall(async (req) => {
 
 /** Corrige l'e-mail d'un compte jamais activé et rend un nouveau code. */
 export const setStaffEmail = onCall(async (req) => {
-  const target = await manageableUser(await requireOwnerOrAdmin(req), req.data?.uid);
+  const target = await manageableUser(await requireTeamManager(req), req.data?.uid);
   const email = String(req.data?.email ?? '').trim();
   if (!email) throw new HttpsError('invalid-argument', 'E-mail requis.');
   if (target.get('activated') !== false) {
@@ -535,12 +603,16 @@ async function manageableUser(caller: Caller, uid: unknown): Promise<DocumentSna
   if (caller.realRole !== 'admin' && ['admin', 'owner'].includes(target.get('role'))) {
     throw new HttpsError('permission-denied', 'Seul le super admin peut gérer ce compte.');
   }
+  if (caller.role === 'manager' && caller.realRole !== 'admin'
+    && (!['seller', 'storekeeper'].includes(target.get('role')) || target.get('shopId') !== caller.shopId)) {
+    throw new HttpsError('permission-denied', 'Ce compte n’est pas de votre équipe.');
+  }
   return target;
 }
 
 /** Suspendre ou réactiver un compte. */
 export const setUserActive = onCall(async (req) => {
-  const caller = await requireOwnerOrAdmin(req);
+  const caller = await requireTeamManager(req);
   const {uid, active} = req.data as {uid: string; active: boolean};
   if (typeof active !== 'boolean') throw new HttpsError('invalid-argument', 'active requis.');
   const target = await manageableUser(caller, uid);
@@ -762,7 +834,7 @@ const activationFor = (code: string) => ({
 
 /** Nouveau code de première connexion ; l'ancien ne marche plus. Sert aussi si le mot de passe est perdu. */
 export const resetActivationCode = onCall(async (req) => {
-  const caller = await requireOwnerOrAdmin(req);
+  const caller = await requireTeamManager(req);
   const target = await manageableUser(caller, req.data?.uid);
   if (target.get('active') !== true) throw new HttpsError('failed-precondition', 'Ce compte est suspendu.');
   const code = attendance.newActivationCode();
@@ -879,7 +951,7 @@ export const linkPhone = onCall(async (req) => {
 
 /** Téléphone perdu ou remplacé : la personne pourra en lier un autre. */
 export const unlinkPhone = onCall(async (req) => {
-  const caller = await requireOwnerOrAdmin(req);
+  const caller = await requireTeamManager(req);
   const target = await manageableUser(caller, req.data?.uid);
   const batch = db.batch();
   batch.set(secretsOf(target.id), {phone: FieldValue.delete()}, {merge: true});
@@ -894,8 +966,11 @@ export const unlinkPhone = onCall(async (req) => {
 
 /** Le propriétaire enregistre la tablette d'une boutique ; la clé signe les QR et les pointages. */
 export const registerTablet = onCall(async (req) => {
-  const caller = await requireOwner(req);
+  const caller = await requireOwnerOr(req, 'shopSettings');
   const {shopId, name} = (req.data ?? {}) as Record<string, string>;
+  if (caller.role === 'manager' && shopId !== caller.shopId) {
+    throw new HttpsError('permission-denied', 'Vous ne réglez que votre boutique.');
+  }
   if (!shopId || !(await db.collection('shops').doc(shopId).get()).exists) throw new HttpsError('not-found', 'Boutique introuvable.');
   const ref = db.collection('attendanceDevices').doc();
   const secret = attendance.newSecret();
@@ -1002,6 +1077,9 @@ export const onPunchCreated = onDocumentCreated('attendancePunches/{punchId}', a
     const {flags, distance} = attendance.punchFlags({
       position: p.position ?? null, shop: shop.data() ?? {}, atMs, receivedMs, method: p.method, hasPhoto: p.hasPhoto === true,
     });
+    // Position contrôlée seulement si la boutique est placée sur la carte (punchFlags).
+    const refusal = attendance.punchRefusal(flags);
+    if (refusal) return void reject(refusal);
     const schedule = attendance.scheduleFor(settings.data(), p.shopId);
     const details = {at: p.at, receivedAt: p.createdAt, method: p.method, distance, photoId: p.hasPhoto === true ? punch.id : null};
     tx.set(dayRef, {

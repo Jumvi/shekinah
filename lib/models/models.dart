@@ -31,34 +31,74 @@ String roleLabel(Role r) => switch (r) {
     };
 
 /// Fonctions que le propriétaire peut ouvrir au gérant (voir functions/src/config.ts).
+/// Toutes s'appliquent à la boutique ouverte du gérant, sauf le taux du dollar (réglage commun).
+/// Le propriétaire garde pour lui : les autorisations, les boutiques, les comptes gérant et propriétaire.
 class ManagerPermission {
   static const dashboard = 'dashboard';
+  static const viewCosts = 'viewCosts';
+  static const approveRequests = 'approveRequests';
+  static const debts = 'debts';
+  static const notices = 'notices';
+  static const shopExpenses = 'shopExpenses';
+  static const charges = 'charges';
+  static const orders = 'orders';
   static const createProduct = 'createProduct';
   static const setPrice = 'setPrice';
-  static const orders = 'orders';
-  static const shopExpenses = 'shopExpenses';
-
+  static const team = 'team';
   static const attendance = 'attendance';
+  static const shopSettings = 'shopSettings';
+  static const exchangeRate = 'exchangeRate';
 
-  static const all = [dashboard, createProduct, setPrice, orders, shopExpenses, attendance];
+  static const all = [
+    dashboard,
+    viewCosts,
+    approveRequests,
+    debts,
+    notices,
+    shopExpenses,
+    charges,
+    orders,
+    createProduct,
+    setPrice,
+    team,
+    attendance,
+    shopSettings,
+    exchangeRate,
+  ];
 
   static String label(String p) => switch (p) {
         dashboard => 'Tableau de bord de sa boutique',
+        viewCosts => 'Coûts d’achat et marges',
+        approveRequests => 'Valider les demandes',
+        debts => 'Dettes clients',
+        notices => 'Réductions, corrections et remboursements',
+        shopExpenses => 'Dépenses de sa boutique',
+        charges => 'Salaires et charges fixes',
+        orders => 'Commandes fournisseurs',
         createProduct => 'Ajouter des produits',
         setPrice => 'Fixer les prix',
-        orders => 'Préparer les commandes',
-        shopExpenses => 'Dépenses de sa boutique',
+        team => 'Équipe de sa boutique',
         attendance => 'Présences de son équipe',
+        shopSettings => 'Adresse, carte et tablette',
+        exchangeRate => 'Taux du dollar',
         _ => p,
       };
 
   static String description(String p) => switch (p) {
         dashboard => 'Ventes, dépenses et bénéfice de sa boutique',
-        createProduct => 'Nouveau produit avec son prix, validé par vous',
-        setPrice => 'Proposer un nouveau prix, validé par vous',
-        orders => 'Voir les ruptures et les produits demandés',
-        shopExpenses => 'Voir toutes les dépenses de sa boutique',
+        viewCosts => 'Voir le coût de revient et la marge de chaque produit',
+        approveRequests => 'Accepter ou refuser les retours, échanges et dettes de ses vendeurs',
+        debts => 'Voir ce que les clients doivent et ce qu’ils ont remboursé',
+        notices => 'Voir les prix réduits, les corrections de stock et les dettes encaissées',
+        shopExpenses => 'Voir, enregistrer, corriger et supprimer les dépenses de sa boutique',
+        charges => 'Voir les salaires et loyers de sa boutique et les marquer payés',
+        orders => 'Préparer, envoyer et réceptionner les commandes de sa boutique',
+        createProduct => 'Ajouter un produit au catalogue, sans attendre votre validation',
+        setPrice => 'Changer un prix de vente (toutes boutiques), sans attendre votre validation',
+        team => 'Créer, suspendre et dépanner les comptes vendeur et magasinier',
         attendance => 'Voir et corriger les pointages, sans validation ; pas les siens',
+        shopSettings => 'Adresse, point sur la carte, rayon de pointage et tablette',
+        exchangeRate => 'Changer le taux USD → FC utilisé partout',
         _ => '',
       };
 }
@@ -120,7 +160,7 @@ class UserProfile {
   List<String> get shopIds =>
       realRole == Role.manager && (_shopIds?.isNotEmpty ?? false) ? _shopIds! : [if (homeShopId != null) homeShopId!];
 
-  /// Dernière ouverture de « Réductions et corrections ».
+  /// Dernière ouverture de « Réductions, corrections et remboursements ».
   final DateTime? noticesSeenAt;
 
   final String lastName;
@@ -195,7 +235,18 @@ class UserProfile {
 // ---------------------------------------------------------------------------
 
 class Shop {
-  const Shop({required this.id, required this.name, required this.city, this.lat, this.lng, this.radius = defaultRadius});
+  const Shop({
+    required this.id,
+    required this.name,
+    required this.city,
+    this.lat,
+    this.lng,
+    this.radius = defaultRadius,
+    this.commune = '',
+    this.quartier = '',
+    this.avenue = '',
+    this.numero = '',
+  });
 
   /// Distance admise pour pointer, en mètres.
   static const defaultRadius = 100;
@@ -204,12 +255,41 @@ class Shop {
   final String name;
   final String city;
 
+  /// Adresse : commune, quartier, avenue et numéro.
+  final String commune;
+  final String quartier;
+  final String avenue;
+  final String numero;
+
   /// Emplacement, pour contrôler les pointages.
   final double? lat;
   final double? lng;
   final int radius;
 
   bool get hasLocation => lat != null && lng != null;
+
+  /// « N° 12, avenue Lumumba, quartier Mutoshi, commune Dilala, Kolwezi »
+  String get address => [
+        if (numero.isNotEmpty) 'N° $numero',
+        if (avenue.isNotEmpty) 'avenue $avenue',
+        if (quartier.isNotEmpty) 'quartier $quartier',
+        if (commune.isNotEmpty) 'commune $commune',
+        if (city.isNotEmpty) city,
+      ].join(', ');
+
+  Shop copyWith({double? lat, double? lng, int? radius, String? city, String? commune, String? quartier, String? avenue, String? numero, String? name}) =>
+      Shop(
+        id: id,
+        name: name ?? this.name,
+        city: city ?? this.city,
+        lat: lat ?? this.lat,
+        lng: lng ?? this.lng,
+        radius: radius ?? this.radius,
+        commune: commune ?? this.commune,
+        quartier: quartier ?? this.quartier,
+        avenue: avenue ?? this.avenue,
+        numero: numero ?? this.numero,
+      );
 
   factory Shop.fromDoc(Doc d) {
     final m = d.data() ?? const {};
@@ -220,6 +300,10 @@ class Shop {
       lat: (m['lat'] as num?)?.toDouble(),
       lng: (m['lng'] as num?)?.toDouble(),
       radius: (m['radius'] as num?)?.round() ?? defaultRadius,
+      commune: _str(m['commune']),
+      quartier: _str(m['quartier']),
+      avenue: _str(m['avenue']),
+      numero: _str(m['numero']),
     );
   }
 }
@@ -437,11 +521,14 @@ class StockAlert {
 
 /// Ligne générique produit + quantité (commandes, transferts, entrées).
 class QtyLine {
-  const QtyLine({required this.productId, required this.name, required this.qty, this.unitCost});
+  const QtyLine({required this.productId, required this.name, required this.qty, this.unitCost, this.byShop = const {}});
   final String productId;
   final String name;
   final int qty;
   final double? unitCost;
+
+  /// Commande répartie entre plusieurs boutiques : quantité pour chacune.
+  final Map<String, int> byShop;
 
   QtyLine copyWith({int? qty, double? unitCost}) =>
       QtyLine(productId: productId, name: name, qty: qty ?? this.qty, unitCost: unitCost ?? this.unitCost);
@@ -451,6 +538,7 @@ class QtyLine {
         'name': name,
         'qty': qty,
         if (unitCost != null) 'unitCost': unitCost,
+        if (byShop.isNotEmpty) 'byShop': byShop,
       };
 
   factory QtyLine.fromMap(Map<String, dynamic> m) => QtyLine(
@@ -458,6 +546,7 @@ class QtyLine {
         name: _str(m['name']),
         qty: _int(m['qty']),
         unitCost: (m['unitCost'] as num?)?.toDouble(),
+        byShop: {for (final e in _map(m['byShop']).entries) e.key: _int(e.value)},
       );
 }
 
@@ -465,28 +554,67 @@ class SupplierOrder {
   const SupplierOrder({
     required this.id,
     required this.supplier,
-    required this.destShopId,
+    required this.destShopIds,
     required this.lines,
     required this.status,
     required this.createdAt,
+    this.receivedShopIds = const [],
   });
 
   final String id;
   final String supplier;
-  final String destShopId;
+
+  /// Boutiques qui reçoivent une partie de la commande.
+  final List<String> destShopIds;
   final List<QtyLine> lines;
+
+  /// sent · received (toutes les boutiques ont réceptionné leur part)
   final String status;
   final DateTime? createdAt;
 
+  /// Boutiques qui ont déjà fait leur entrée de stock.
+  final List<String> receivedShopIds;
+
+  bool get isReceived => status == 'received';
+
+  bool isReceivedBy(String shopId) => isReceived || receivedShopIds.contains(shopId);
+
+  List<String> get pendingShopIds => [for (final s in destShopIds) if (!isReceivedBy(s)) s];
+
+  /// Part d'une boutique : ce qu'elle doit recevoir, produit par produit.
+  List<QtyLine> linesFor(String shopId) => [
+        for (final l in lines)
+          if ((l.byShop.isEmpty ? (destShopIds.length == 1 && destShopIds.first == shopId ? l.qty : 0) : l.byShop[shopId] ?? 0) > 0)
+            QtyLine(
+              productId: l.productId,
+              name: l.name,
+              qty: l.byShop.isEmpty ? l.qty : l.byShop[shopId]!,
+              unitCost: l.unitCost,
+            ),
+      ];
+
+  SupplierOrder copyWith({String? status, List<String>? receivedShopIds}) => SupplierOrder(
+        id: id,
+        supplier: supplier,
+        destShopIds: destShopIds,
+        lines: lines,
+        status: status ?? this.status,
+        createdAt: createdAt,
+        receivedShopIds: receivedShopIds ?? this.receivedShopIds,
+      );
+
   factory SupplierOrder.fromDoc(Doc d) {
     final m = d.data() ?? const {};
+    final shops = _strings(m['destShopIds']);
     return SupplierOrder(
       id: d.id,
       supplier: _str(m['supplier']),
-      destShopId: _str(m['destShopId']),
+      // Les commandes d'avant la répartition n'ont qu'une boutique.
+      destShopIds: shops.isNotEmpty ? shops : [if (_str(m['destShopId']).isNotEmpty) _str(m['destShopId'])],
       lines: ((m['lines'] as List?) ?? const []).map((e) => QtyLine.fromMap(_map(e))).toList(),
       status: _str(m['status']),
       createdAt: _date(m['createdAt']),
+      receivedShopIds: _strings(m['receivedShopIds']),
     );
   }
 }
@@ -500,10 +628,16 @@ class OrderDraftLine {
     this.unitCost,
     this.photo,
     this.demandedIds = const {},
+    this.byShop = const {},
   });
 
   final Product product;
+
+  /// Quantité totale ; la somme de `byShop` quand la commande est répartie.
   final int qty;
+
+  /// Répartition entre boutiques ; vide si une seule boutique reçoit tout.
+  final Map<String, int> byShop;
 
   /// Prix d'achat ; null tant qu'il n'est pas saisi.
   final double? unitCost;
@@ -515,17 +649,23 @@ class OrderDraftLine {
   bool get isNew => product.id.isEmpty;
   bool get hasCost => (unitCost ?? 0) > 0;
 
-  OrderDraftLine copyWith({Product? product, int? qty, Set<String>? demandedIds}) => OrderDraftLine(
+  OrderDraftLine copyWith({Product? product, int? qty, Set<String>? demandedIds, Map<String, int>? byShop}) =>
+      OrderDraftLine(
         product: product ?? this.product,
         qty: qty ?? this.qty,
         unitCost: unitCost,
         photo: photo,
         demandedIds: demandedIds ?? this.demandedIds,
+        byShop: byShop ?? this.byShop,
       );
 
+  /// Nouvelle répartition ; la quantité totale suit.
+  OrderDraftLine withSplit(Map<String, int> split) =>
+      copyWith(byShop: split, qty: split.values.fold<int>(0, (a, q) => a + q));
+
   /// À part de `copyWith`, car le prix peut aussi être effacé.
-  OrderDraftLine withCost(double? cost) =>
-      OrderDraftLine(product: product, qty: qty, unitCost: cost, photo: photo, demandedIds: demandedIds);
+  OrderDraftLine withCost(double? cost) => OrderDraftLine(
+      product: product, qty: qty, unitCost: cost, photo: photo, demandedIds: demandedIds, byShop: byShop);
 
   OrderEstimateLine toEstimate() =>
       OrderEstimateLine(name: product.name, qty: qty, unitCost: unitCost ?? 0, salePrice: product.price);
@@ -737,6 +877,10 @@ class Sale {
     this.discountTotal = 0,
     this.discountReason = '',
     this.discountUndeclared = false,
+    this.customerName = '',
+    this.customerPhone = '',
+    this.dueDate,
+    this.debt,
   });
 
   final String id;
@@ -756,9 +900,23 @@ class Sale {
   /// Prix sous le catalogue que le vendeur n'a pas signalé : repéré par le serveur.
   final bool discountUndeclared;
 
+  final String customerName;
+  final String customerPhone;
+
+  /// Date de remboursement promise par le client d'une dette.
+  final DateTime? dueDate;
+
+  /// Suivi du remboursement, posé quand le propriétaire confirme la dette.
+  final DebtInfo? debt;
+
   bool get isCompleted => status == 'completed';
 
-  Sale copyWith({String? status, List<SaleLine>? lines}) => Sale(
+  /// Dette confirmée dont il reste quelque chose à payer.
+  bool get isOpenDebt => isCompleted && debt?.status == 'open';
+
+  bool get isOverdue => isOpenDebt && dueDate != null && dueDate!.isBefore(DateTime.now());
+
+  Sale copyWith({String? status, List<SaleLine>? lines, DebtInfo? debt}) => Sale(
         id: id,
         type: type,
         shopId: shopId,
@@ -772,10 +930,15 @@ class Sale {
         discountTotal: discountTotal,
         discountReason: discountReason,
         discountUndeclared: discountUndeclared,
+        customerName: customerName,
+        customerPhone: customerPhone,
+        dueDate: dueDate,
+        debt: debt ?? this.debt,
       );
 
   factory Sale.fromDoc(Doc d) {
     final m = d.data() ?? const {};
+    final customer = _map(m['customer']);
     return Sale(
       id: d.id,
       type: _str(m['type']),
@@ -790,6 +953,85 @@ class Sale {
       discountTotal: _num(m['discountTotal']),
       discountReason: _str(m['discountReason']),
       discountUndeclared: m['discountUndeclared'] == true,
+      customerName: _str(customer['name']),
+      customerPhone: _str(customer['phone']),
+      dueDate: _date(m['dueDate']),
+      debt: m['debt'] is Map ? DebtInfo.fromMap(_map(m['debt'])) : null,
+    );
+  }
+}
+
+/// Ce que le client doit encore sur une vente à crédit.
+class DebtInfo {
+  const DebtInfo({required this.amount, required this.paid, required this.status, this.paidAt});
+
+  final double amount;
+  final double paid;
+
+  /// open · paid
+  final String status;
+  final DateTime? paidAt;
+
+  double get remaining => (amount - paid).clamp(0, double.infinity).toDouble();
+
+  factory DebtInfo.fromMap(Map<String, dynamic> m) => DebtInfo(
+        amount: _num(m['amount']),
+        paid: _num(m['paid']),
+        status: _str(m['status']),
+        paidAt: _date(m['paidAt']),
+      );
+}
+
+/// Versement d'un client sur sa dette, encaissé par un vendeur de la boutique.
+class DebtPayment {
+  const DebtPayment({
+    required this.id,
+    required this.saleId,
+    required this.shopId,
+    required this.sellerId,
+    required this.sellerName,
+    required this.customerName,
+    required this.amount,
+    required this.paymentMode,
+    required this.status,
+    required this.createdAt,
+    this.reason = '',
+  });
+
+  final String id;
+  final String saleId;
+  final String shopId;
+  final String sellerId;
+  final String sellerName;
+  final String customerName;
+  final double amount;
+
+  /// cash · mobile_money
+  final String paymentMode;
+
+  /// pending (pas encore appliqué par le serveur) · applied · rejected
+  final String status;
+  final String reason;
+  final DateTime? createdAt;
+
+  bool get isRejected => status == 'rejected';
+
+  String get modeLabel => paymentMode == 'mobile_money' ? 'Mobile Money' : 'Espèces';
+
+  factory DebtPayment.fromDoc(Doc d) {
+    final m = d.data() ?? const {};
+    return DebtPayment(
+      id: d.id,
+      saleId: _str(m['saleId']),
+      shopId: _str(m['shopId']),
+      sellerId: _str(m['sellerId']),
+      sellerName: _str(m['sellerName']),
+      customerName: _str(m['customerName']),
+      amount: _num(m['amount']),
+      paymentMode: _str(m['paymentMode']),
+      status: m['status'] == null ? 'pending' : _str(m['status']),
+      reason: _str(m['reason']),
+      createdAt: _date(m['createdAt']),
     );
   }
 }
@@ -892,9 +1134,13 @@ class AppRequest {
     required this.summary,
     required this.payload,
     required this.createdAt,
+    this.createdBy = '',
   });
 
   final String id;
+
+  /// Compte qui a fait la demande.
+  final String createdBy;
 
   /// return · exchange · debt · manager_change
   final String type;
@@ -925,6 +1171,7 @@ class AppRequest {
   factory AppRequest.fromDoc(Doc d) {
     final m = d.data() ?? const {};
     return AppRequest(
+      createdBy: _str(m['createdBy']),
       id: d.id,
       type: _str(m['type']),
       status: _str(m['status']),

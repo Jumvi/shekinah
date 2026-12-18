@@ -9,6 +9,8 @@ import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
 import '../owner/dashboard_screen.dart' show PeriodFilter;
+import '../../core/area.dart';
+import '../owner/staff_dialogs.dart' show confirmAction;
 
 const expenseCategories = ['Transport', 'Carburant et électricité', 'Manutention', 'Loyer', 'Salaires', 'Communication', 'Autre'];
 
@@ -30,7 +32,7 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen> {
     final names = ref.watch(shopNamesProvider);
     return Scaffold(
       appBar: appBar('Dépenses', subtitle: period.label, actions: [
-        IconButton(tooltip: 'Ajouter une dépense', icon: const Icon(Icons.add), onPressed: () => context.push('/owner/expenses/new')),
+        IconButton(tooltip: 'Ajouter une dépense', icon: const Icon(Icons.add), onPressed: () => context.push('${areaOf(context)}/expenses/new')),
       ]),
       body: AsyncView(
         value: expenses,
@@ -62,6 +64,10 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen> {
                       subtitle: Text(
                           '${e.sourceLabel} · ${e.shopId == null ? 'Toutes les boutiques' : (names[e.shopId] ?? '')} · ${e.createdByName} · ${day(e.date)}'),
                       trailing: Text(usd(e.amount), style: const TextStyle(fontWeight: FontWeight.w600)),
+                      // Une charge fixe payée se corrige dans Salaires et charges.
+                      onTap: e.source == 'fixed' || !ref.watch(meProvider).can(ManagerPermission.shopExpenses)
+                          ? null
+                          : () => _editExpense(context, ref, e),
                     ),
                 ]),
               ),
@@ -177,4 +183,52 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
       ]),
     );
   }
+}
+
+/// Corriger le montant ou la note d'une dépense, ou la supprimer.
+Future<void> _editExpense(BuildContext context, WidgetRef ref, Expense e) async {
+  final amount = TextEditingController(text: amountInput(e.amount));
+  final note = TextEditingController(text: e.note);
+  final action = await showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('Dépense · ${e.category}'),
+      content: SizedBox(
+        width: 380,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(
+            controller: amount,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'Montant', suffixText: 'USD'),
+          ),
+          const SizedBox(height: 12),
+          TextField(controller: note, decoration: const InputDecoration(labelText: 'Note')),
+        ]),
+      ),
+      actions: [
+        TextButton(
+          style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+          onPressed: () => Navigator.pop(ctx, 'delete'),
+          child: const Text('Supprimer'),
+        ),
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+        TextButton(onPressed: () => Navigator.pop(ctx, 'save'), child: const Text('Enregistrer')),
+      ],
+    ),
+  );
+  if (action == null || !context.mounted) return;
+  final repo = ref.read(repositoryProvider);
+  if (action == 'delete') {
+    if (!await confirmAction(context, 'Supprimer cette dépense ?', '${usd(e.amount)} · ${e.category}. Elle sort du bénéfice.')) {
+      return;
+    }
+    if (context.mounted) await runAction(context, () => repo.deleteExpense(e), success: 'Dépense supprimée.');
+    return;
+  }
+  final value = parseAmount(amount.text);
+  if (value == null || value <= 0) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Montant incorrect.')));
+    return;
+  }
+  await runAction(context, () => repo.updateExpense(e, amount: value, note: note.text.trim()), success: 'Dépense corrigée.');
 }
