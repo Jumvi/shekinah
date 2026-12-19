@@ -115,6 +115,10 @@ void main() {
       // Un autre vendeur de Kananga, avec sa propre caisse.
       final other = (await r.users().first).firstWhere((u) => u.role == Role.seller && u.shopId == 'kananga');
       await punchAndOpen(r, other);
+      final today = Period.of(PeriodKind.day);
+      Future<DebtSummary> debts() async =>
+          (await r.profitReport(from: today.start, to: today.end, shopId: 'kananga')).debts;
+      final before = await debts();
       await r.createSale(
           seller: seller, lines: [line], mode: PaymentMode.debt, customerName: 'Garage Ilunga', customerPhone: '0812345678');
       expect(await r.openDebts('kananga').first, isEmpty);
@@ -137,8 +141,22 @@ void main() {
       expect(settled.debt!.status, 'paid');
       expect(settled.debt!.remaining, 0);
       expect(await r.openDebts('kananga').first, isEmpty);
-      final today = await r.myDebtPaymentsSince('kananga', other.id, DateTime.now().subtract(const Duration(hours: 1))).first;
-      expect(today.where((p) => !p.isRejected).map((p) => p.amount), [20, 50]);
+      final mine = await r.myDebtPaymentsSince('kananga', other.id, DateTime.now().subtract(const Duration(hours: 1))).first;
+      expect(mine.where((p) => !p.isRejected).map((p) => p.amount), [20, 50]);
+
+      // Soldée, elle reste dans l'historique, avec tous ses versements.
+      final history = await r.debtSales(today.start, today.end, shopId: 'kananga').first;
+      expect(history.where((s) => s.id == debt.id).single.debt!.status, 'paid');
+      final received = await r.debtPaymentsBetween(today.start, today.end, shopId: 'kananga').first;
+      expect(received.where((p) => p.saleId == debt.id).length, 3); // dont le versement refusé
+
+      // Tableau de bord du jour : accordée 70, payée 70, plus rien de dû.
+      final after = await debts();
+      expect(after.granted - before.granted, closeTo(70, 0.001));
+      expect(after.repaid - before.repaid, closeTo(70, 0.001));
+      expect(after.unpaid - before.unpaid, closeTo(0, 0.001));
+      expect(after.settledCount - before.settledCount, 1);
+      expect(after.outstanding - before.outstanding, closeTo(0, 0.001));
     });
 
     test('le jeu d’essai a une dette ouverte, en retard, déjà entamée', () async {
@@ -448,6 +466,36 @@ void main() {
     // Le point est placé avec sa précision ; sans réseau dans les tests, l'adresse reste à saisir.
     expect(find.textContaining('Point placé (position à 8 m près)'), findsOneWidget);
     expect(find.text('Je suis sur place : ma position'), findsOneWidget); // mesure terminée
+    while (tester.takeException() != null) {}
+  });
+
+  testWidgets('dettes : bilan au tableau de bord (jour à année) et historique', (tester) async {
+    tester.view.physicalSize = const Size(1400, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const AppRoot(startInDemo: true, child: GestionBoutiquesApp()));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(tester.element(find.byType(GestionBoutiquesApp)));
+
+    // Tableau de bord : le bloc des dettes, et le choix « Année ».
+    expect(find.text('DETTES CLIENTS'), findsOneWidget);
+    expect(find.text('Dettes accordées'), findsOneWidget);
+    expect(find.text('Dettes payées'), findsOneWidget);
+    expect(find.text('Dettes non payées'), findsOneWidget);
+    expect(find.text('Reste dû au total'), findsOneWidget);
+    await tester.tap(find.text('Année').first);
+    await tester.pumpAndSettle();
+    expect(container.read(periodProvider).kind, PeriodKind.year);
+    expect(find.textContaining('Année ${DateTime.now().year}'), findsWidgets);
+
+    // Historique : la dette du jeu d'essai (ouverte, entamée) et son versement.
+    await tester.tap(find.text('Dettes accordées'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Historique'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Dettes accordées ('), findsOneWidget);
+    expect(find.text('VERSEMENTS REÇUS'), findsOneWidget);
+    expect(find.text('Aucun versement sur cette période.'), findsNothing);
     while (tester.takeException() != null) {}
   });
 

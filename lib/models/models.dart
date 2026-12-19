@@ -1245,7 +1245,11 @@ class ProfitReport {
     required this.expensesBySource,
     this.salesCount = 0,
     this.stockPieces = 0,
+    this.debts = const DebtSummary(),
   });
+
+  /// Dettes clients de la période.
+  final DebtSummary debts;
 
   /// Nombre de ventes encaissées (hors retours et échanges).
   final int salesCount;
@@ -1280,6 +1284,55 @@ class ProfitReport {
         simpleResult: _num(m['simpleResult']),
         byShop: ((m['byShop'] as List?) ?? const []).map((e) => ShopProfit.fromMap(_map(e))).toList(),
         expensesBySource: _map(m['expensesBySource']).map((k, v) => MapEntry(k, _num(v))),
+        debts: DebtSummary.fromMap(_map(m['debts'])),
+      );
+}
+
+/// Bilan des dettes clients d'une période (calculé par le serveur, comme le reste du tableau de bord).
+class DebtSummary {
+  const DebtSummary({
+    this.granted = 0,
+    this.grantedCount = 0,
+    this.grantedPaid = 0,
+    this.unpaid = 0,
+    this.settledCount = 0,
+    this.repaid = 0,
+    this.repaidCount = 0,
+    this.outstanding = 0,
+    this.outstandingCount = 0,
+  });
+
+  /// Dettes accordées pendant la période.
+  final double granted;
+  final int grantedCount;
+
+  /// Déjà payé sur ces dettes-là, à ce jour.
+  final double grantedPaid;
+
+  /// Reste à payer sur ces dettes-là.
+  final double unpaid;
+
+  /// Dettes de la période entièrement payées.
+  final int settledCount;
+
+  /// Versements reçus pendant la période, quelle que soit la date de la dette.
+  final double repaid;
+  final int repaidCount;
+
+  /// Tout ce que les clients doivent encore aujourd'hui.
+  final double outstanding;
+  final int outstandingCount;
+
+  factory DebtSummary.fromMap(Map<String, dynamic> m) => DebtSummary(
+        granted: _num(m['granted']),
+        grantedCount: _int(m['grantedCount']),
+        grantedPaid: _num(m['grantedPaid']),
+        unpaid: _num(m['unpaid']),
+        settledCount: _int(m['settledCount']),
+        repaid: _num(m['repaid']),
+        repaidCount: _int(m['repaidCount']),
+        outstanding: _num(m['outstanding']),
+        outstandingCount: _int(m['outstandingCount']),
       );
 }
 

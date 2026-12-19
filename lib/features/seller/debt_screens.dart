@@ -7,6 +7,7 @@ import '../../core/format.dart';
 import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
+import '../owner/dashboard_screen.dart' show PeriodFilter;
 import '../../models/models.dart';
 
 // ---------------------------------------------------------------------------
@@ -49,37 +50,108 @@ class _DebtsScreenState extends ConsumerState<DebtsScreen> {
     final names = ref.watch(shopNamesProvider);
     final debts = ref.watch(openDebtsProvider);
 
-    return Scaffold(
-      appBar: appBar('Dettes clients', subtitle: me.isOwner ? 'Toutes les boutiques' : names[me.shopId] ?? ''),
-      body: AsyncView(
-        value: debts,
-        builder: (all) {
-          final shops = {for (final s in all) s.shopId}.toList()..sort((a, b) => (names[a] ?? a).compareTo(names[b] ?? b));
-          final list = all.where((s) => (_shop == null || s.shopId == _shop) && _matches(s)).toList();
-          final owed = list.fold<double>(0, (a, s) => a + s.debt!.remaining);
-          return PageBody(maxWidth: 760, children: [
-            TextField(
-              controller: _search,
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search),
-                labelText: 'Nom ou téléphone du client',
-              ),
-              onChanged: (_) => setState(() {}),
-            ),
-            if (me.isOwner && shops.length > 1)
-              ChoiceRow<String?>(
-                options: [null, ...shops],
-                selected: _shop,
-                label: (id) => id == null ? 'Toutes' : names[id] ?? id,
-                onSelected: (id) => setState(() => _shop = id),
-              ),
-            if (list.isNotEmpty) ValueRow('${list.length} dette(s) ouverte(s)', 'Reste dû : ${usd(owed)}', bold: true),
-            if (list.isEmpty)
-              EmptyState(all.isEmpty ? 'Aucune dette ouverte.' : 'Aucune dette ne correspond à cette recherche.'),
-            for (final s in list) _DebtTile(sale: s, shopName: me.isOwner ? names[s.shopId] : null, basePath: widget.basePath),
-          ]);
-        },
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: appBar(
+          'Dettes clients',
+          subtitle: me.isOwner ? 'Toutes les boutiques' : names[me.shopId] ?? '',
+          tabs: const ['En cours', 'Historique'],
+        ),
+        body: TabBarView(children: [
+          AsyncView(
+            value: debts,
+            builder: (all) {
+              final list = all.where((s) => (_shop == null || s.shopId == _shop) && _matches(s)).toList();
+              final owed = list.fold<double>(0, (a, s) => a + s.debt!.remaining);
+              return PageBody(maxWidth: 760, children: [
+                ..._filters(me, names, all),
+                if (list.isNotEmpty) ValueRow('${list.length} dette(s) ouverte(s)', 'Reste dû : ${usd(owed)}', bold: true),
+                if (list.isEmpty)
+                  EmptyState(all.isEmpty ? 'Aucune dette ouverte.' : 'Aucune dette ne correspond à cette recherche.'),
+                for (final s in list) _DebtTile(sale: s, shopName: me.isOwner ? names[s.shopId] : null, basePath: widget.basePath),
+              ]);
+            },
+          ),
+          _history(me, names),
+        ]),
       ),
+    );
+  }
+
+  /// Recherche du client et, pour le propriétaire, choix de la boutique.
+  List<Widget> _filters(UserProfile me, Map<String, String> names, List<Sale> all) {
+    final shops = {for (final s in all) s.shopId, if (_shop != null) _shop!}.toList()
+      ..sort((a, b) => (names[a] ?? a).compareTo(names[b] ?? b));
+    return [
+      TextField(
+        controller: _search,
+        decoration: const InputDecoration(prefixIcon: Icon(Icons.search), labelText: 'Nom ou téléphone du client'),
+        onChanged: (_) => setState(() {}),
+      ),
+      if (me.isOwner && shops.length > 1)
+        ChoiceRow<String?>(
+          options: [null, ...shops],
+          selected: _shop,
+          label: (id) => id == null ? 'Toutes' : names[id] ?? id,
+          onSelected: (id) => setState(() => _shop = id),
+        ),
+    ];
+  }
+
+  /// Toutes les dettes accordées sur la période, soldées ou non, et les versements reçus.
+  Widget _history(UserProfile me, Map<String, String> names) {
+    final period = ref.watch(periodProvider);
+    final debts = ref.watch(debtHistoryProvider(period));
+    final payments = ref.watch(debtPaymentsInProvider(period));
+    return AsyncView(
+      value: debts,
+      builder: (all) {
+        final list = all.where((s) => (_shop == null || s.shopId == _shop) && _matches(s)).toList();
+        final q = _search.text.trim().toLowerCase();
+        final received = (payments.valueOrNull ?? const <DebtPayment>[])
+            .where((p) => (_shop == null || p.shopId == _shop) && (q.isEmpty || p.customerName.toLowerCase().contains(q)))
+            .toList();
+        final applied = received.where((p) => p.status == 'applied');
+        double sum(Iterable<Sale> l, double Function(DebtInfo) f) => l.fold(0, (a, s) => a + f(s.debt!));
+        final settled = list.where((s) => s.debt!.status == 'paid').length;
+        return PageBody(maxWidth: 760, children: [
+          const PeriodFilter(),
+          Text(period.label, style: const TextStyle(color: AppColors.muted)),
+          ..._filters(me, names, all),
+          AppCard(
+            child: Column(children: [
+              ValueRow('Dettes accordées (${list.length})', usd(sum(list, (d) => d.amount)), bold: true),
+              ValueRow('Déjà payé', usd(sum(list, (d) => d.paid)), valueColor: AppColors.success),
+              ValueRow('Non payé', usd(sum(list, (d) => d.remaining)), valueColor: AppColors.danger),
+              ValueRow('Entièrement payées', '$settled sur ${list.length}'),
+              const Divider(),
+              ValueRow('Versements reçus sur la période (${applied.length})',
+                  usd(applied.fold<double>(0, (a, p) => a + p.amount)),
+                  valueColor: AppColors.success),
+            ]),
+          ),
+          const InfoNote(
+              text: 'Les dettes sont celles accordées pendant la période. Les versements reçus comptent aussi '
+                  'ceux faits sur des dettes plus anciennes.'),
+          const SectionTitle('Dettes accordées'),
+          if (list.isEmpty) const EmptyState('Aucune dette accordée sur cette période.'),
+          for (final s in list) _DebtTile(sale: s, shopName: me.isOwner ? names[s.shopId] : null, basePath: widget.basePath),
+          const SectionTitle('Versements reçus'),
+          if (payments.isLoading) const LinearProgressIndicator(),
+          if (!payments.isLoading && received.isEmpty) const EmptyState('Aucun versement sur cette période.'),
+          if (received.isNotEmpty)
+            AppCard(
+              child: Column(children: [
+                for (final p in received)
+                  InkWell(
+                    onTap: () => context.push('${widget.basePath}/debts/${p.saleId}'),
+                    child: _PaymentRow(payment: p, customer: true, shopName: me.isOwner ? names[p.shopId] : null),
+                  ),
+              ]),
+            ),
+        ]);
+      },
     );
   }
 }
@@ -104,7 +176,10 @@ class _DebtTile extends StatelessWidget {
                 child: Text(sale.customerName.isEmpty ? 'Client' : sale.customerName,
                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
               ),
-              if (sale.isOverdue) ...[const SizedBox(width: 8), const Tag('En retard', tone: Tone.danger)],
+              if (d.status == 'paid') ...[
+                const SizedBox(width: 8),
+                Tag(d.paidAt == null ? 'Soldée' : 'Soldée le ${day(d.paidAt)}', tone: Tone.success),
+              ] else if (sale.isOverdue) ...[const SizedBox(width: 8), const Tag('En retard', tone: Tone.danger)],
             ]),
             Text(
               [
@@ -120,8 +195,14 @@ class _DebtTile extends StatelessWidget {
           ]),
         ),
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text(usd(d.remaining), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-          const Text('reste dû', style: TextStyle(color: AppColors.muted, fontSize: 12)),
+          if (d.status == 'paid') ...[
+            Text(usd(d.amount),
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16, color: AppColors.success)),
+            const Text('payé', style: TextStyle(color: AppColors.muted, fontSize: 12)),
+          ] else ...[
+            Text(usd(d.remaining), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+            const Text('reste dû', style: TextStyle(color: AppColors.muted, fontSize: 12)),
+          ],
         ]),
         const Icon(Icons.chevron_right, color: AppColors.muted),
       ]),
@@ -262,9 +343,13 @@ class _DebtDetailScreenState extends ConsumerState<DebtDetailScreen> {
 }
 
 class _PaymentRow extends StatelessWidget {
-  const _PaymentRow({required this.payment});
+  const _PaymentRow({required this.payment, this.customer = false, this.shopName});
 
   final DebtPayment payment;
+
+  /// Historique : le nom du client (et de la boutique) s'ajoute à la ligne.
+  final bool customer;
+  final String? shopName;
 
   @override
   Widget build(BuildContext context) {
@@ -275,7 +360,9 @@ class _PaymentRow extends StatelessWidget {
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('${dayTime(p.createdAt)} · ${p.modeLabel}', style: const TextStyle(fontWeight: FontWeight.w600)),
-            Text(p.sellerName, style: const TextStyle(color: AppColors.muted, fontSize: 12)),
+            if (customer) Text(p.customerName.isEmpty ? 'Client' : p.customerName),
+            Text([shopName ?? '', p.sellerName].where((x) => x.isNotEmpty).join(' · '),
+                style: const TextStyle(color: AppColors.muted, fontSize: 12)),
             if (p.isRejected) Text('Refusé : ${p.reason}', style: const TextStyle(color: AppColors.danger, fontSize: 12)),
             if (p.status == 'pending')
               const Text('En cours d’enregistrement…', style: TextStyle(color: AppColors.muted, fontSize: 12)),

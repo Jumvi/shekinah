@@ -1,6 +1,6 @@
 import 'package:intl/intl.dart';
 
-enum PeriodKind { day, week, month, custom }
+enum PeriodKind { day, week, month, year, custom }
 
 /// Période de filtre du tableau de bord : début inclus, fin exclue.
 class Period {
@@ -19,6 +19,8 @@ class Period {
       case PeriodKind.week:
         final monday = today.subtract(Duration(days: today.weekday - DateTime.monday));
         return Period(kind, monday, monday.add(const Duration(days: 7)));
+      case PeriodKind.year:
+        return Period(kind, DateTime(n.year), DateTime(n.year + 1));
       case PeriodKind.month:
       case PeriodKind.custom:
         return Period(PeriodKind.month, DateTime(n.year, n.month), DateTime(n.year, n.month + 1));
@@ -41,6 +43,8 @@ class Period {
         return 'Semaine du ${DateFormat('d MMM', 'fr_FR').format(start)} au ${DateFormat('d MMM', 'fr_FR').format(last)}';
       case PeriodKind.month:
         return DateFormat('MMMM yyyy', 'fr_FR').format(start);
+      case PeriodKind.year:
+        return 'Année ${start.year}';
       case PeriodKind.custom:
         final last = end.subtract(const Duration(days: 1));
         return 'Du ${DateFormat('d MMM', 'fr_FR').format(start)} au ${DateFormat('d MMM yyyy', 'fr_FR').format(last)}';

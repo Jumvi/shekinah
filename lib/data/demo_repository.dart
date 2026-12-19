@@ -147,6 +147,21 @@ class DemoRepository implements Repository {
     ..sort((a, b) => a.createdAt!.compareTo(b.createdAt!)));
 
   @override
+  Stream<List<Sale>> debtSales(DateTime from, DateTime to, {String? shopId}) => _watch(() => _recent(
+      _sales.values.map((s) => s.sale).where((s) =>
+          s.paymentMode == 'debt' &&
+          s.isCompleted &&
+          s.debt != null &&
+          (shopId == null || s.shopId == shopId) &&
+          _within(s.createdAt!, from, to)),
+      (s) => s.createdAt));
+
+  @override
+  Stream<List<DebtPayment>> debtPaymentsBetween(DateTime from, DateTime to, {String? shopId}) => _watch(() => _recent(
+      _debtPayments.where((p) => (shopId == null || p.shopId == shopId) && _within(p.createdAt!, from, to)),
+      (p) => p.createdAt));
+
+  @override
   Stream<Sale?> sale(String id) => _watch(() => _sales[id]?.sale);
 
   @override
@@ -776,6 +791,31 @@ class DemoRepository implements Repository {
         createdAt: DateTime.now(),
       ));
 
+  /// Même calcul que le serveur (functions/src/debt.ts, summarizeDebts).
+  DebtSummary _debtSummary(DateTime from, DateTime to, String? shopId) {
+    bool mine(String shop) => shopId == null || shop == shopId;
+    final debts = _sales.values
+        .map((s) => s.sale)
+        .where((s) => s.paymentMode == 'debt' && s.isCompleted && s.debt != null && mine(s.shopId))
+        .toList();
+    final period = debts.where((s) => _within(s.createdAt!, from, to)).toList();
+    final payments =
+        _debtPayments.where((p) => p.status == 'applied' && mine(p.shopId) && _within(p.createdAt!, from, to)).toList();
+    final open = debts.where((s) => s.debt!.status == 'open').toList();
+    double sum<T>(Iterable<T> items, double Function(T) value) => items.fold(0, (a, x) => a + value(x));
+    return DebtSummary(
+      granted: sum(period, (s) => s.debt!.amount),
+      grantedCount: period.length,
+      grantedPaid: sum(period, (s) => min(s.debt!.paid, s.debt!.amount)),
+      unpaid: sum(period, (s) => s.debt!.remaining),
+      settledCount: period.where((s) => s.debt!.status == 'paid').length,
+      repaid: sum(payments, (p) => p.amount),
+      repaidCount: payments.length,
+      outstanding: sum(open, (s) => s.debt!.remaining),
+      outstandingCount: open.length,
+    );
+  }
+
   /// Même calcul que profitReport et computeProfit (functions/src/index.ts et profit.ts).
   @override
   Future<ProfitReport> profitReport({required DateTime from, required DateTime to, String? shopId}) async {
@@ -827,6 +867,7 @@ class DemoRepository implements Repository {
       simpleResult: revenue - cogs - expenses,
       salesCount: sold.where((s) => s.sale.type == 'sale').length,
       stockPieces: stockPieces,
+      debts: _debtSummary(from, to, shopId),
       expensesBySource: bySource,
       byShop: [
         for (final s in shops)

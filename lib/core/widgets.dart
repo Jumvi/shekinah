@@ -341,18 +341,22 @@ bool runOffline(BuildContext context, Future<void> Function() action, {required 
 }
 
 /// Barre d'application standard : bleu nuit sur téléphone, en-tête blanc sur grand écran.
-PreferredSizeWidget appBar(String title, {String? subtitle, List<Widget>? actions}) =>
-    _AppHeader(title: title, subtitle: subtitle, actions: actions);
+/// [tabs] ajoute des onglets sous le titre (avec un DefaultTabController au-dessus).
+PreferredSizeWidget appBar(String title, {String? subtitle, List<Widget>? actions, List<String>? tabs}) =>
+    _AppHeader(title: title, subtitle: subtitle, actions: actions, tabs: tabs);
 
 class _AppHeader extends StatelessWidget implements PreferredSizeWidget {
-  const _AppHeader({required this.title, this.subtitle, this.actions});
+  const _AppHeader({required this.title, this.subtitle, this.actions, this.tabs});
 
   final String title;
   final String? subtitle;
   final List<Widget>? actions;
+  final List<String>? tabs;
+
+  double get _toolbar => subtitle == null ? kToolbarHeight + 8 : 76;
 
   @override
-  Size get preferredSize => Size.fromHeight(subtitle == null ? kToolbarHeight + 8 : 76);
+  Size get preferredSize => Size.fromHeight(_toolbar + (tabs == null ? 0 : kTextTabBarHeight));
 
   @override
   Widget build(BuildContext context) {
@@ -370,8 +374,18 @@ class _AppHeader extends StatelessWidget implements PreferredSizeWidget {
               style: TextStyle(
                   fontSize: 13, color: phone ? const Color(0xFFC9D3E3) : AppColors.muted, fontWeight: FontWeight.w400)),
       ]),
-      toolbarHeight: preferredSize.height,
+      toolbarHeight: _toolbar,
       actions: [...?actions, if (!phone) const SizedBox(width: 12)],
+      bottom: tabs == null
+          ? null
+          : TabBar(
+              isScrollable: !phone,
+              tabAlignment: phone ? null : TabAlignment.start,
+              labelColor: phone ? Colors.white : AppColors.navy,
+              unselectedLabelColor: phone ? const Color(0xFFC9D3E3) : AppColors.muted,
+              indicatorColor: phone ? Colors.white : AppColors.accentDark,
+              tabs: [for (final t in tabs!) Tab(text: t)],
+            ),
     );
   }
 }

@@ -116,6 +116,49 @@ class _DashboardContent extends ConsumerWidget {
       ),
     ]);
 
+    // Dettes clients de la période : accordées, payées, non payées, et ce qui reste dû au total.
+    final me = ref.watch(meProvider);
+    final debtsPath = ownerView ? '/owner/debts' : (me.can(ManagerPermission.debts) ? '/stock/debts' : null);
+    final VoidCallback? openDebts = debtsPath == null ? null : () => context.push(debtsPath);
+    final d = r.debts;
+    final debts = AdaptiveGrid(minItemWidth: 200, maxColumns: 4, children: [
+      KpiCard(
+        label: 'Dettes accordées',
+        value: usd(d.granted),
+        caption: d.grantedCount == 0 ? 'Aucune vente à crédit' : '${integer(d.grantedCount)} vente(s) à crédit',
+        icon: Icons.handshake_outlined,
+        tone: Tone.info,
+        onTap: openDebts,
+      ),
+      KpiCard(
+        label: 'Dettes payées',
+        value: usd(d.repaid),
+        caption: '${integer(d.repaidCount)} versement(s) reçu(s)',
+        icon: Icons.check_circle_outline,
+        tone: Tone.success,
+        onTap: openDebts,
+      ),
+      KpiCard(
+        label: 'Dettes non payées',
+        value: usd(d.unpaid),
+        caption: d.grantedCount == 0
+            ? 'Sur les dettes de la période'
+            : '${integer(d.grantedCount - d.settledCount)} dette(s) de la période pas soldée(s)',
+        captionTone: d.unpaid > 0 ? Tone.danger : Tone.neutral,
+        icon: Icons.hourglass_bottom,
+        tone: Tone.danger,
+        onTap: openDebts,
+      ),
+      KpiCard(
+        label: 'Reste dû au total',
+        value: usd(d.outstanding),
+        caption: '${integer(d.outstandingCount)} dette(s) ouverte(s), toutes dates',
+        icon: Icons.account_balance_outlined,
+        tone: Tone.warning,
+        onTap: openDebts,
+      ),
+    ]);
+
     final byShop = AppCard(
       padding: const EdgeInsets.all(18),
       child: r.byShop.isEmpty
@@ -138,6 +181,9 @@ class _DashboardContent extends ConsumerWidget {
           label: const Text('Ajouter une dépense'),
         ),
       ],
+      const SectionTitle('Dettes clients'),
+      const SizedBox(height: 8),
+      debts,
       const SizedBox(height: 12),
       if (context.isDesktop)
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -218,6 +264,7 @@ class PeriodFilter extends ConsumerWidget {
         PeriodKind.day => 'Jour',
         PeriodKind.week => 'Semaine',
         PeriodKind.month => 'Mois',
+        PeriodKind.year => 'Année',
         PeriodKind.custom => 'Dates',
       },
       onSelected: (k) async {

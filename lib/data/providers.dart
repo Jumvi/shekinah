@@ -155,6 +155,20 @@ final openDebtsProvider = StreamProvider<List<Sale>>((ref) {
   return ref.watch(repositoryProvider).openDebts(me.isOwner ? null : me.shopId ?? '');
 });
 
+/// Boutique des listes de dettes : toutes pour le propriétaire, la sienne pour l'équipe.
+String? _debtShop(Ref ref) {
+  final me = ref.watch(meProvider);
+  return me.isOwner ? null : me.shopId ?? '';
+}
+
+/// Historique : dettes accordées pendant la période, soldées ou non.
+final debtHistoryProvider = StreamProvider.autoDispose.family<List<Sale>, Period>(
+    (ref, p) => ref.watch(repositoryProvider).debtSales(p.start, p.end, shopId: _debtShop(ref)));
+
+/// Historique : versements reçus pendant la période.
+final debtPaymentsInProvider = StreamProvider.autoDispose.family<List<DebtPayment>, Period>(
+    (ref, p) => ref.watch(repositoryProvider).debtPaymentsBetween(p.start, p.end, shopId: _debtShop(ref)));
+
 final saleProvider = StreamProvider.autoDispose.family<Sale?, String>((ref, id) => ref.watch(repositoryProvider).sale(id));
 
 final debtPaymentsProvider = StreamProvider.autoDispose.family<List<DebtPayment>, ({String shopId, String saleId})>(

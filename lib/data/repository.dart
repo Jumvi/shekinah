@@ -88,6 +88,27 @@ class Repository {
       ..sort((a, b) => (a.createdAt ?? DateTime.now()).compareTo(b.createdAt ?? DateTime.now())));
   }
 
+  /// Historique : dettes accordées entre deux dates (soldées ou non), les plus récentes d'abord.
+  Stream<List<Sale>> debtSales(DateTime from, DateTime to, {String? shopId}) {
+    Query<Map<String, dynamic>> q = _c('sales').where('paymentMode', isEqualTo: 'debt');
+    if (shopId != null) q = q.where('shopId', isEqualTo: shopId);
+    return q
+        .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(from))
+        .where('createdAt', isLessThan: Timestamp.fromDate(to))
+        .orderBy('createdAt', descending: true)
+        .snapshots()
+        .map((s) => _list(s, Sale.fromDoc).where((x) => x.isCompleted && x.debt != null).toList());
+  }
+
+  /// Historique : versements reçus entre deux dates, les plus récents d'abord.
+  Stream<List<DebtPayment>> debtPaymentsBetween(DateTime from, DateTime to, {String? shopId}) =>
+      _inShop(_c('debtPayments'), shopId)
+          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(from))
+          .where('createdAt', isLessThan: Timestamp.fromDate(to))
+          .orderBy('createdAt', descending: true)
+          .snapshots()
+          .map((s) => _list(s, DebtPayment.fromDoc));
+
   Stream<Sale?> sale(String id) => _c('sales').doc(id).snapshots().map((d) => d.exists ? Sale.fromDoc(d) : null);
 
   /// Versements sur une dette, du plus ancien au plus récent.

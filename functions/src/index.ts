@@ -11,7 +11,7 @@ import {onSchedule} from 'firebase-functions/v2/scheduler';
 
 import * as attendance from './attendance';
 import {ALERT_MIN_DAYS, ALERT_WINDOW_DAYS, MANAGER_PERMISSIONS, ManagerPermission, REGION, ROLES, Role, TIME_ZONE} from './config';
-import {applyDebtPayment} from './debt';
+import {applyDebtPayment, summarizeDebts, DebtSaleRow, DebtPaymentRow} from './debt';
 import {orderReception} from './orders';
 import {ShopFigures, computeProfit} from './profit';
 import {StockLine, activeShop, aggregateLines, assignedShops, newAverageCost, saleDiscount, stockAlert, stockCorrection} from './stock';
@@ -688,12 +688,14 @@ export const profitReport = onCall(async (req) => {
   const start = Timestamp.fromDate(new Date(from));
   const end = Timestamp.fromDate(new Date(to));
 
-  const [shopsSnap, salesSnap, expensesSnap, stockSnap, productsSnap] = await Promise.all([
+  const [shopsSnap, salesSnap, expensesSnap, stockSnap, productsSnap, paymentsSnap, openDebtsSnap] = await Promise.all([
     db.collection('shops').get(),
     db.collection('sales').where('createdAt', '>=', start).where('createdAt', '<', end).get(),
     db.collection('expenses').where('date', '>=', start).where('date', '<', end).get(),
     shopId ? db.collection('stock').where('shopId', '==', shopId).get() : db.collection('stock').get(),
     db.collection('products').get(),
+    db.collection('debtPayments').where('createdAt', '>=', start).where('createdAt', '<', end).get(),
+    db.collection('sales').where('debt.status', '==', 'open').get(),
   ]);
 
   const shopNames = new Map(shopsSnap.docs.map((d) => [d.id, String(d.get('name') ?? d.id)]));
@@ -751,7 +753,13 @@ export const profitReport = onCall(async (req) => {
   }
 
   const report = computeProfit({shops: [...figures.values()], expenses, stockValue});
-  return {...report, salesCount, stockPieces, expensesBySource: bySource, from, to, shopId};
+  const debts = summarizeDebts({
+    sales: salesSnap.docs.map((d) => d.data() as DebtSaleRow),
+    payments: paymentsSnap.docs.map((d) => d.data() as DebtPaymentRow),
+    open: openDebtsSnap.docs.map((d) => d.data() as DebtSaleRow),
+    shopId,
+  });
+  return {...report, salesCount, stockPieces, expensesBySource: bySource, debts, from, to, shopId};
 });
 
 // ---------------------------------------------------------------------------
