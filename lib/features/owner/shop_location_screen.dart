@@ -159,7 +159,14 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
 
     // La ville ou le territoire ne valent que dans leur province.
     final sameProvince = place.province.isEmpty || g.province.isEmpty || place.province == g.province;
-    final province = take('province', place.province, g.province);
+    // Le point est dans une autre province : la province suit, sinon l'adresse serait incohérente.
+    final String province;
+    if (!sameProvince) {
+      province = g.province;
+      filled.add('province');
+    } else {
+      province = take('province', place.province, g.province);
+    }
     final localityEmpty = place.city.isEmpty && place.territoire.isEmpty;
     final replaceLocality = (overwrite || localityEmpty || !sameProvince) && (g.city.isNotEmpty || g.territoire.isNotEmpty);
     if (replaceLocality && (g.city != place.city || g.territoire != place.territoire)) {

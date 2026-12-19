@@ -1,6 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:gestion_boutiques/app/app_root.dart';
 import 'package:gestion_boutiques/app/router.dart';
 import 'package:gestion_boutiques/core/period.dart';
@@ -466,6 +470,43 @@ void main() {
     // Le point est placé avec sa précision ; sans réseau dans les tests, l'adresse reste à saisir.
     expect(find.textContaining('Point placé (position à 8 m près)'), findsOneWidget);
     expect(find.text('Je suis sur place : ma position'), findsOneWidget); // mesure terminée
+    while (tester.takeException() != null) {}
+  });
+
+  testWidgets('« Je suis sur place » dans une autre province : la province suit la ville', (tester) async {
+    tester.view.physicalSize = const Size(1400, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    // Réponse réelle d'OpenStreetMap pour un point de Kolwezi.
+    final kolwezi = MockClient((_) async => http.Response.bytes(
+        utf8.encode(jsonEncode({
+          'display_name': 'Avenue Lusanga, Kolwezi, Mutshatsha, Lualaba, République démocratique du Congo',
+          'address': {
+            'road': 'Avenue Lusanga',
+            'city': 'Kolwezi',
+            'county': 'Mutshatsha',
+            'state': 'Lualaba',
+            'ISO3166-2-lvl4': 'CD-LU',
+            'country_code': 'cd',
+          },
+        })),
+        200));
+    await http.runWithClient(() async {
+      await tester.pumpWidget(const AppRoot(startInDemo: true, child: GestionBoutiquesApp()));
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(tester.element(find.byType(GestionBoutiquesApp)));
+      container.read(routerProvider).go('/owner/shops');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Adresse et emplacement').first); // Kananga, Kasaï-Central
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Je suis sur place : ma position'));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+    }, () => kolwezi);
+    expect(find.textContaining('Rempli : province, ville, avenue'), findsOneWidget);
+    expect(find.text('Lualaba'), findsOneWidget);
+    expect(find.text('Kasaï-Central'), findsNothing);
     while (tester.takeException() != null) {}
   });
 
