@@ -123,7 +123,7 @@ service cloud.firestore {
       allow create, update: if isOwner() || isAdmin();
       // Le gérant règle l'adresse et l'emplacement de sa boutique, pas son nom.
       allow update: if permIn('shopSettings', shopId)
-        && changes(['city', 'commune', 'quartier', 'avenue', 'numero', 'lat', 'lng', 'radius']);
+        && changes(['province', 'city', 'territoire', 'commune', 'quartier', 'avenue', 'numero', 'lat', 'lng', 'radius']);
       allow delete: if isOwner();
     }
     match /settings/{docId} {
@@ -196,6 +196,7 @@ service cloud.firestore {
         // Une réduction a toujours un motif ; le serveur la recontrôle ensuite.
         && (request.resource.data.get('hasDiscount', false) == false || request.resource.data.discountReason.size() > 0)
         && !('discountChecked' in request.resource.data)
+        && tillOpen(request.resource.data)
         && createdNow();
       allow update, delete: if false;
     }
@@ -211,15 +212,68 @@ service cloud.firestore {
         && request.resource.data.paymentMode in ['cash', 'mobile_money']
         && request.resource.data.applied == false
         && !('status' in request.resource.data)
+        && tillOpen(request.resource.data)
         && createdNow();
       allow update, delete: if false;
     }
+    // ---------- Caisse du vendeur : cashSessions/{uid}_{jour} ----------
+    // Jour et heure de la boutique (UTC+2, comme functions/src/attendance.ts).
+    function pad(n) { return n < 10 ? '0' + string(n) : string(n); }
+    function shopNow() { return request.time + duration.value(2, 'h'); }
+    function shopToday() { let t = shopNow(); return string(t.year()) + '-' + pad(t.month()) + '-' + pad(t.day()); }
+    function shopClock() { let t = shopNow(); return pad(t.hours()) + ':' + pad(t.minutes()); }
+    // Arrivée du jour acceptée par le serveur (ou saisie par un responsable).
+    function checkedInToday() {
+      let p = /databases/$(database)/documents/attendance/$(request.auth.uid + '_' + shopToday());
+      return exists(p) && get(p).data.get('checkIn', null) != null;
+    }
+    // Heures de caisse fixées par le propriétaire (Présences › Horaires), sinon celles de la boutique.
+    function inCashHours(shopId) {
+      let p = /databases/$(database)/documents/settings/attendance;
+      let s = exists(p) ? get(p).data : {};
+      let d = s.get('default', {});
+      let h = s.get('shops', {}).get(shopId, d);
+      let open = h.get('cashOpen', d.get('cashOpen', h.get('open', d.get('open', '08:00'))));
+      let close = h.get('cashClose', d.get('cashClose', h.get('close', d.get('close', '17:00'))));
+      return shopClock() >= open && shopClock() < close;
+    }
+    // Vente, dépense ou encaissement d'un vendeur : sa caisse doit être ouverte.
+    function tillOpen(data) {
+      let id = data.get('cashSessionId', '');
+      return id is string && id != ''
+        && exists(/databases/$(database)/documents/cashSessions/$(id))
+        && get(/databases/$(database)/documents/cashSessions/$(id)).data.sellerId == request.auth.uid
+        && get(/databases/$(database)/documents/cashSessions/$(id)).data.status == 'open';
+    }
     match /cashSessions/{sessionId} {
-      allow read: if isOwner() || (active() && resource.data.sellerId == request.auth.uid);
+      allow read: if isOwner() || (active() && (resource.data.sellerId == request.auth.uid || readsTeam(resource.data.shopId)));
+      // Une seule ouverture par jour : le document du jour existe déjà ensuite.
       allow create: if isSeller()
+        && sessionId == request.auth.uid + '_' + shopToday()
+        && request.resource.data.keys().hasOnly(['shopId', 'sellerId', 'sellerName', 'day', 'status', 'reopenCount', 'openedAt'])
         && request.resource.data.shopId == myShop()
-        && request.resource.data.sellerId == request.auth.uid;
-      allow update, delete: if false;
+        && request.resource.data.sellerId == request.auth.uid
+        && request.resource.data.day == shopToday()
+        && request.resource.data.status == 'open'
+        && request.resource.data.reopenCount == 0
+        && request.resource.data.openedAt == request.time
+        && checkedInToday()
+        && inCashHours(myShop());
+      // Le vendeur ferme ; le propriétaire seul rouvre, et la réouverture est comptée.
+      allow update: if (isSeller()
+          && resource.data.sellerId == request.auth.uid
+          && resource.data.status == 'open'
+          && request.resource.data.status == 'closed'
+          && changes(['status', 'salesCash', 'salesMobile', 'expensesCash', 'debtCash', 'debtMobile', 'expected', 'counted', 'gap', 'closedAt'])
+          && request.resource.data.closedAt == request.time)
+        || (isOwner()
+          && resource.data.status == 'closed'
+          && request.resource.data.status == 'open'
+          && changes(['status', 'reopenCount', 'reopenedBy', 'reopenedAt'])
+          && request.resource.data.reopenCount == resource.data.get('reopenCount', 0) + 1
+          && request.resource.data.reopenedBy == request.auth.uid
+          && request.resource.data.reopenedAt == request.time);
+      allow delete: if false;
     }
 
     // ---------- Dépenses ----------
@@ -231,7 +285,8 @@ service cloud.firestore {
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.amount > 0
         && (isOwner()
-          || (request.resource.data.shopId == myShop() && request.resource.data.source == 'cash')
+          || (request.resource.data.shopId == myShop() && request.resource.data.source == 'cash'
+            && (!isSeller() || tillOpen(request.resource.data)))
           || (permIn('shopExpenses', request.resource.data.shopId) && request.resource.data.source in ['cash', 'owner'])
           || (permIn('charges', request.resource.data.shopId) && request.resource.data.source == 'fixed'));
       allow update: if isOwner()

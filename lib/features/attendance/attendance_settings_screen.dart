@@ -13,7 +13,8 @@ import '../owner/shop_location_screen.dart';
 const _weekdays = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
 
 String _scheduleText(WorkSchedule s) =>
-    '${s.open} – ${s.close} · ${s.days.map((d) => _weekdays[d - 1]).join(' ')} · tolérance ${s.tolerance} min';
+    '${s.open} – ${s.close} · ${s.days.map((d) => _weekdays[d - 1]).join(' ')} · tolérance ${s.tolerance} min'
+    ' · caisse ${s.cashOpen} – ${s.cashClose}';
 
 /// Propriétaire : horaires, jours fermés, emplacement et tablettes de chaque boutique.
 class AttendanceSettingsScreen extends ConsumerWidget {
@@ -213,7 +214,7 @@ class AttendanceSettingsScreen extends ConsumerWidget {
 }
 
 Future<WorkSchedule?> _editSchedule(BuildContext context, WorkSchedule s) {
-  var open = s.open, close = s.close;
+  var open = s.open, close = s.close, cashOpen = s.cashOpen, cashClose = s.cashClose;
   final days = {...s.days};
   final tolerance = TextEditingController(text: '${s.tolerance}');
   return showDialog<WorkSchedule>(
@@ -231,7 +232,12 @@ Future<WorkSchedule?> _editSchedule(BuildContext context, WorkSchedule s) {
       }
 
       final minutes = int.tryParse(tolerance.text.trim());
-      final valid = days.isNotEmpty && open.compareTo(close) < 0 && minutes != null && minutes >= 0 && minutes <= 120;
+      final valid = days.isNotEmpty &&
+          open.compareTo(close) < 0 &&
+          cashOpen.compareTo(cashClose) < 0 &&
+          minutes != null &&
+          minutes >= 0 &&
+          minutes <= 120;
       return AlertDialog(
         title: const Text('Horaire'),
         scrollable: true,
@@ -246,6 +252,20 @@ Future<WorkSchedule?> _editSchedule(BuildContext context, WorkSchedule s) {
               final t = await pick(close);
               if (ctx.mounted) setState(() => close = t);
             }),
+            const SizedBox(height: 8),
+            const Text('Caisse : ouverture permise seulement entre ces heures',
+                style: TextStyle(color: AppColors.muted, fontSize: 12, fontWeight: FontWeight.w600)),
+            ValueRow('Ouverture de la caisse dès', cashOpen, onTap: () async {
+              final t = await pick(cashOpen);
+              if (ctx.mounted) setState(() => cashOpen = t);
+            }),
+            ValueRow('Ouverture de la caisse jusqu’à', cashClose, onTap: () async {
+              final t = await pick(cashClose);
+              if (ctx.mounted) setState(() => cashClose = t);
+            }),
+            if (cashOpen.compareTo(cashClose) >= 0)
+              const Text('L’heure de fin doit être après l’heure de début.',
+                  style: TextStyle(color: AppColors.danger, fontSize: 12)),
             const SizedBox(height: 8),
             Wrap(spacing: 6, runSpacing: 6, children: [
               for (var d = 1; d <= 7; d++)
@@ -270,7 +290,14 @@ Future<WorkSchedule?> _editSchedule(BuildContext context, WorkSchedule s) {
           TextButton(
             onPressed: valid
                 ? () => Navigator.pop(
-                    ctx, WorkSchedule(open: open, close: close, days: days.toList()..sort(), tolerance: minutes))
+                    ctx,
+                    WorkSchedule(
+                        open: open,
+                        close: close,
+                        days: days.toList()..sort(),
+                        tolerance: minutes,
+                        cashOpen: cashOpen,
+                        cashClose: cashClose))
                 : null,
             child: const Text('Enregistrer'),
           ),

@@ -56,6 +56,7 @@ class DemoRepository implements Repository {
   final _transfers = <String, Transfer>{};
   var _alerts = <StockAlert>[];
   final _attendance = <String, Attendance>{};
+  final _cashSessions = <String, CashSession>{};
   final _punchResults = <String, PunchResult>{};
   final _rejected = <RejectedPunch>[];
   final _punchPhotos = <String, Uint8List>{};
@@ -235,8 +236,10 @@ class DemoRepository implements Repository {
     required String? shopId,
     required String note,
     required DateTime date,
-  }) =>
-      _change(() => _addExpense(amount, category, shopId, by.isOwner ? 'owner' : 'cash', note, date, by.name));
+  }) async {
+    _requireTill(by);
+    await _change(() => _addExpense(amount, category, shopId, by.isOwner ? 'owner' : 'cash', note, date, by.name));
+  }
 
   void _addExpense(
       double amount, String category, String? shopId, String source, String note, DateTime date, String by) {
@@ -320,6 +323,7 @@ class DemoRepository implements Repository {
     DateTime? dueDate,
     String? discountReason,
   }) async {
+    _requireTill(seller);
     final id = _id('vente');
     final discount = saleDiscount(lines, (id) => _products[id]?.price ?? 0);
     final debt = mode == PaymentMode.debt;
@@ -537,21 +541,80 @@ class DemoRepository implements Repository {
     });
   }
 
-  /// Aucun écran ne relit les fermetures de caisse.
+  /// Mêmes conditions que tillOpen dans firestore.rules.
+  void _requireTill(UserProfile by) {
+    final id = cashSessionIdOf(by);
+    if (id == null) return;
+    if (!(_cashSessions[id]?.isOpen ?? false)) throw 'Caisse fermée : ouvrez votre caisse après avoir pointé.';
+  }
+
+  @override
+  Stream<CashSession?> cashSession(String uid, String day) => _watch(() => _cashSessions[CashSession.idFor(uid, day)]);
+
+  @override
+  Stream<List<CashSession>> cashSessionsOn(String day, {String? shopId}) => _watch(() => _cashSessions.values
+      .where((c) => c.day == day && (shopId == null || c.shopId == shopId))
+      .toList()
+    ..sort((a, b) => a.sellerName.compareTo(b.sellerName)));
+
+  /// Mêmes conditions que la création de cashSessions dans firestore.rules.
+  @override
+  Future<void> openCashSession(UserProfile seller) async {
+    final now = DateTime.now();
+    final day = shopDay(now);
+    final id = CashSession.idFor(seller.id, day);
+    if (_cashSessions.containsKey(id)) throw 'Caisse déjà ouverte aujourd’hui : elle ne se rouvre que demain.';
+    if (_attendance['${seller.id}_$day']?.checkIn == null) throw 'Pointez d’abord votre arrivée.';
+    final schedule = _attendanceSettings.scheduleFor(seller.shopId ?? '');
+    if (!schedule.cashAllowedAt(shopTime(now))) {
+      throw 'La caisse s’ouvre entre ${schedule.cashOpen} et ${schedule.cashClose}.';
+    }
+    await _change(() => _cashSessions[id] = CashSession(
+          id: id,
+          uid: seller.id,
+          shopId: seller.shopId ?? '',
+          sellerName: seller.name,
+          day: day,
+          isOpen: true,
+          openedAt: now,
+        ));
+  }
+
   @override
   Future<void> closeCashSession({
-    required UserProfile seller,
+    required CashSession session,
     required double salesCash,
     required double salesMobile,
     required double expensesCash,
     required double counted,
     double debtCash = 0,
     double debtMobile = 0,
-  }) async {}
+  }) async {
+    final current = _cashSessions[session.id];
+    if (current == null || !current.isOpen) throw 'Cette caisse n’est pas ouverte.';
+    await _change(() => _cashSessions[session.id] = current.close(
+          at: DateTime.now(),
+          salesCash: salesCash,
+          salesMobile: salesMobile,
+          expensesCash: expensesCash,
+          debtCash: debtCash,
+          debtMobile: debtMobile,
+          counted: counted,
+        ));
+  }
 
   @override
-  Future<void> payDebt({required UserProfile seller, required Sale sale, required double amount, required PaymentMode mode}) =>
-      _change(() => _payDebt(sale.id, seller.id, seller.name, amount, paymentModeKey(mode), DateTime.now()));
+  Future<void> reopenCashSession(CashSession session, UserProfile owner) async {
+    final current = _cashSessions[session.id];
+    if (current == null || current.isOpen) throw 'Cette caisse n’est pas fermée.';
+    await _change(() => _cashSessions[session.id] = current.reopen(DateTime.now()));
+  }
+
+  @override
+  Future<void> payDebt({required UserProfile seller, required Sale sale, required double amount, required PaymentMode mode}) async {
+    _requireTill(seller);
+    await _change(() => _payDebt(sale.id, seller.id, seller.name, amount, paymentModeKey(mode), DateTime.now()));
+  }
 
   /// Même règle que functions/src/debt.ts : un versement ne dépasse pas ce qui reste à payer.
   void _payDebt(String saleId, String sellerId, String sellerName, double amount, String mode, DateTime date) {
@@ -1024,13 +1087,15 @@ class DemoRepository implements Repository {
   Future<void> saveUserPhoto(String uid, Uint8List photo) => _change(() => _userPhotos[uid] = photo);
 
   @override
-  Future<String> saveShop({String? id, required String name, required String city}) async {
+  Future<String> saveShop(
+      {String? id, required String name, required String city, String province = '', String territoire = ''}) async {
     final shopId = id ?? _id('boutique');
     await _change(() {
       final i = _shops.indexWhere((s) => s.id == shopId);
       final old = i < 0 ? null : _shops.removeAt(i);
       _shops
-        ..add(old?.copyWith(name: name, city: city) ?? Shop(id: shopId, name: name, city: city))
+        ..add(old?.copyWith(name: name, city: city, province: province, territoire: territoire) ??
+            Shop(id: shopId, name: name, city: city, province: province, territoire: territoire))
         ..sort((a, b) => a.name.compareTo(b.name));
     });
     return shopId;
@@ -1181,10 +1246,11 @@ class DemoRepository implements Repository {
     }
 
     _shops.addAll(const [
-      Shop(id: 'kananga', name: 'Kananga', city: 'Kananga'),
+      Shop(id: 'kananga', name: 'Kananga', city: 'Kananga', province: 'Kasaï-Central'),
       Shop(
           id: 'kolwezi-centre',
           name: 'Kolwezi Centre',
+          province: 'Lualaba',
           city: 'Kolwezi',
           commune: 'Dilala',
           quartier: 'Centre-ville',
@@ -1192,7 +1258,7 @@ class DemoRepository implements Repository {
           numero: '12',
           lat: -10.7167,
           lng: 25.4667),
-      Shop(id: 'kolwezi-manika', name: 'Kolwezi Manika', city: 'Kolwezi'),
+      Shop(id: 'kolwezi-manika', name: 'Kolwezi Manika', city: 'Kolwezi', province: 'Lualaba', commune: 'Manika'),
     ]);
 
     _users.add(const UserProfile(

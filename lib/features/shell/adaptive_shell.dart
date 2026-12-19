@@ -44,6 +44,7 @@ List<Destination> destinationsFor(UserProfile me, {int pendingRequests = 0, int 
         const Destination('Boutiques', Icons.storefront_outlined, '/owner/shops', section: 'Équipe', desktopOnly: true),
         const Destination('Utilisateurs', Icons.people_outline, '/owner/users', desktopOnly: true),
         const Destination('Présences', Icons.how_to_reg_outlined, '/owner/attendance', desktopOnly: true),
+        const Destination('Caisses', Icons.point_of_sale_outlined, '/owner/cash', desktopOnly: true),
         const Destination('Autorisations', Icons.lock_open_outlined, '/owner/permissions', desktopOnly: true),
         const Destination('Charges fixes', Icons.payments_outlined, '/owner/charges', desktopOnly: true),
         const Destination('Plus', Icons.menu, '/owner/more', section: 'Réglages'),

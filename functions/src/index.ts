@@ -522,11 +522,16 @@ async function shopFields(role: Role, data: {shopId?: unknown; shopIds?: unknown
   return {shopId: ids[0], shopIds: ids};
 }
 
-/** Le propriétaire ou l'admin choisit les boutiques d'un gérant ; la première est la principale. */
+/**
+ * Le propriétaire ou l'admin change la boutique d'un employé : plusieurs pour un gérant (la première est la
+ * principale), une seule pour un vendeur ou un magasinier. Sa caisse et ses pointages suivent la nouvelle boutique.
+ */
 export const setManagerShops = onCall(async (req) => {
   const target = await manageableUser(await requireOwnerOrAdmin(req), req.data?.uid);
-  if (target.get('role') !== 'manager') throw new HttpsError('failed-precondition', 'Ce compte n’est pas un gérant.');
-  await target.ref.update(await shopFields('manager', {shopIds: req.data?.shopIds}));
+  const role = target.get('role') as Role;
+  if (!SHOP_ROLES.includes(role)) throw new HttpsError('failed-precondition', 'Ce compte n’est pas rattaché à une boutique.');
+  const shopIds = Array.isArray(req.data?.shopIds) ? req.data.shopIds : [];
+  await target.ref.update(await shopFields(role, {shopIds, shopId: shopIds[0]}));
   return {ok: true};
 });
 

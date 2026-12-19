@@ -6,6 +6,8 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import '../../core/drc_places.dart';
+import 'place_fields.dart';
 import 'shop_location_screen.dart';
 
 /// Propriétaire et super admin : créer et renommer les boutiques.
@@ -89,13 +91,19 @@ class _ShopDialog extends ConsumerStatefulWidget {
 class _ShopDialogState extends ConsumerState<_ShopDialog> {
   final _form = GlobalKey<FormState>();
   late final _name = TextEditingController(text: widget.shop?.name ?? '');
-  late final _city = TextEditingController(text: widget.shop?.city ?? '');
+  late Place place = (
+    province: widget.shop?.province.isNotEmpty ?? false
+        ? widget.shop!.province
+        : provinceOfCity(widget.shop?.city)?.name ?? '',
+    city: widget.shop?.city ?? '',
+    territoire: widget.shop?.territoire ?? '',
+    commune: widget.shop?.commune ?? '',
+  );
   bool busy = false;
 
   @override
   void dispose() {
     _name.dispose();
-    _city.dispose();
     super.dispose();
   }
 
@@ -116,7 +124,12 @@ class _ShopDialogState extends ConsumerState<_ShopDialog> {
       context,
       () async => id = await ref
           .read(repositoryProvider)
-          .saveShop(id: widget.shop?.id, name: _name.text.trim(), city: _city.text.trim()),
+          .saveShop(
+              id: widget.shop?.id,
+              name: _name.text.trim(),
+              province: place.province,
+              city: place.city,
+              territoire: place.territoire),
       success: widget.shop == null ? 'Boutique créée.' : 'Boutique modifiée.',
     );
     if (!mounted) return;
@@ -142,11 +155,13 @@ class _ShopDialogState extends ConsumerState<_ShopDialog> {
               validator: _checkName,
             ),
             const SizedBox(height: 12),
-            TextFormField(
-              controller: _city,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'Ville'),
-              onFieldSubmitted: (_) => _save(),
+            PlaceFields(value: place, withCommune: false, onChanged: (v) => setState(() => place = v)),
+            const SizedBox(height: 8),
+            Text(
+              widget.shop == null
+                  ? 'Ensuite : commune, avenue, numéro et point exact sur la carte.'
+                  : 'Commune, avenue, numéro et point : icône de carte dans la liste.',
+              style: const TextStyle(color: AppColors.muted, fontSize: 12),
             ),
           ]),
         ),

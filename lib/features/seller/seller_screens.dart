@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/theme.dart';
+import '../../core/attendance.dart';
 import '../../core/format.dart';
 import '../../core/product_picker.dart';
 import '../../core/responsive.dart';
@@ -84,40 +85,76 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
     super.dispose();
   }
 
+  Future<void> _close(CashSession session, UserProfile me, _Totals t, double counted) async {
+    final gap = counted - t.expected;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Fermer la caisse ?'),
+        content: Text('Attendu ${usd(t.expected)} · compté ${usd(counted)}'
+            '${gap.abs() >= 0.01 ? ' · écart ${usd(gap)}' : ''}.\n\n'
+            'Après la fermeture, plus aucune vente, dépense ni encaissement aujourd’hui : '
+            'la caisse ne se rouvre que demain (ou par le propriétaire).'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Fermer la caisse')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    runOffline(
+      context,
+      () => ref.read(repositoryProvider).closeCashSession(
+            session: session,
+            salesCash: t.salesCash,
+            salesMobile: t.salesMobile,
+            expensesCash: t.expensesCash,
+            counted: counted,
+            debtCash: t.debtCash,
+            debtMobile: t.debtMobile,
+          ),
+      success: 'Caisse fermée.',
+    );
+    _counted.clear();
+    setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final me = ref.watch(meProvider);
+    final session = ref.watch(myCashSessionProvider).valueOrNull;
     final sales = ref.watch(mySalesTodayProvider).valueOrNull ?? const <Sale>[];
     final expenses = ref.watch(myExpensesTodayProvider).valueOrNull ?? const <Expense>[];
     final requests = ref.watch(myRequestsProvider).valueOrNull ?? const <AppRequest>[];
     final debtPayments = (ref.watch(myDebtPaymentsTodayProvider).valueOrNull ?? const <DebtPayment>[])
         .where((p) => !p.isRejected);
-
-    double sum(Iterable<Sale> s) => s.fold(0, (a, x) => a + x.total);
-    final completed = sales.where((s) => s.isCompleted);
-    final salesCash = sum(completed.where((s) => s.paymentMode == 'cash'));
-    final salesMobile = sum(completed.where((s) => s.paymentMode == 'mobile_money'));
+    final t = _Totals.of(sales, expenses, debtPayments);
     final pendingDebts = sales.where((s) => s.status == 'pending_debt').length;
-    final expensesCash = expenses.where((e) => e.source == 'cash').fold<double>(0, (a, e) => a + e.amount);
-    double paid(String mode) => debtPayments.where((p) => p.paymentMode == mode).fold(0, (a, p) => a + p.amount);
-    final debtCash = paid('cash');
-    final debtMobile = paid('mobile_money');
-    final expected = salesCash + debtCash - expensesCash;
     final counted = parseAmount(_counted.text);
     final pending = requests.where((r) => r.status == 'pending').toList();
+    final closed = session != null && session.isClosed;
 
     return Scaffold(
       appBar: appBar('Ma caisse', subtitle: 'Aujourd’hui · ${day(DateTime.now())}'),
       body: PageBody(maxWidth: 640, children: [
+        if (session != null)
+          InfoNote(
+            text: closed
+                ? 'Caisse fermée à ${shopTime(session.closedAt)} : compté ${usd(session.counted)}, '
+                    'écart ${usd(session.gap)}. Elle s’ouvrira demain après votre pointage.'
+                : 'Caisse ouverte depuis ${shopTime(session.openedAt)}'
+                    '${session.reopenCount > 0 ? ' (rouverte par le propriétaire à ${shopTime(session.reopenedAt)})' : ''}.',
+            tone: closed ? Tone.warning : Tone.success,
+          ),
         AppCard(
           child: Column(children: [
-            ValueRow('Ventes en espèces', usd(salesCash)),
-            ValueRow('Ventes Mobile Money', usd(salesMobile)),
-            if (debtCash > 0) ValueRow('Dettes encaissées (espèces)', usd(debtCash)),
-            if (debtMobile > 0) ValueRow('Dettes encaissées (Mobile Money)', usd(debtMobile)),
-            ValueRow('Dépenses de caisse', usd(-expensesCash), valueColor: AppColors.muted),
+            ValueRow('Ventes en espèces', usd(t.salesCash)),
+            ValueRow('Ventes Mobile Money', usd(t.salesMobile)),
+            if (t.debtCash > 0) ValueRow('Dettes encaissées (espèces)', usd(t.debtCash)),
+            if (t.debtMobile > 0) ValueRow('Dettes encaissées (Mobile Money)', usd(t.debtMobile)),
+            ValueRow('Dépenses de caisse', usd(-t.expensesCash), valueColor: AppColors.muted),
             const Divider(),
-            ValueRow('Attendu dans le tiroir', usd(expected), bold: true),
+            ValueRow('Attendu dans le tiroir', usd(t.expected), bold: true),
           ]),
         ),
         const Text('Le Mobile Money n’entre pas dans le tiroir : il est compté à part.',
@@ -131,43 +168,53 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
             ]),
           ),
         ],
-        TextField(
-          controller: _counted,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Montant compté dans le tiroir', suffixText: 'USD'),
-          onChanged: (_) => setState(() {}),
-        ),
-        if (counted != null && (counted - expected).abs() >= 0.01)
-          InfoNote(
-            text: 'Écart de ${usd(counted - expected)} : il sera signalé au propriétaire.',
-            tone: Tone.danger,
+        if (session != null && session.isOpen) ...[
+          TextField(
+            controller: _counted,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'Montant compté dans le tiroir', suffixText: 'USD'),
+            onChanged: (_) => setState(() {}),
           ),
-        FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: AppColors.navy, foregroundColor: Colors.white),
-          onPressed: counted == null
-              ? null
-              : () {
-                  runOffline(
-                    context,
-                    () => ref.read(repositoryProvider).closeCashSession(
-                          seller: me,
-                          salesCash: salesCash,
-                          salesMobile: salesMobile,
-                          expensesCash: expensesCash,
-                          counted: counted,
-                          debtCash: debtCash,
-                          debtMobile: debtMobile,
-                        ),
-                    success: 'Caisse fermée.',
-                  );
-                  _counted.clear();
-                  setState(() {});
-                },
-          child: const Text('Fermer la caisse'),
-        ),
+          if (counted != null && (counted - t.expected).abs() >= 0.01)
+            InfoNote(
+              text: 'Écart de ${usd(counted - t.expected)} : il sera signalé au propriétaire.',
+              tone: Tone.danger,
+            ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.navy, foregroundColor: Colors.white),
+            onPressed: counted == null ? null : () => _close(session, me, t, counted),
+            child: const Text('Fermer la caisse'),
+          ),
+        ],
       ]),
     );
   }
+}
+
+/// Montants du jour d'un vendeur.
+class _Totals {
+  const _Totals(this.salesCash, this.salesMobile, this.expensesCash, this.debtCash, this.debtMobile);
+
+  factory _Totals.of(List<Sale> sales, List<Expense> expenses, Iterable<DebtPayment> payments) {
+    final completed = sales.where((s) => s.isCompleted);
+    double sum(Iterable<Sale> s) => s.fold(0, (a, x) => a + x.total);
+    double paid(String mode) => payments.where((p) => p.paymentMode == mode).fold(0, (a, p) => a + p.amount);
+    return _Totals(
+      sum(completed.where((s) => s.paymentMode == 'cash')),
+      sum(completed.where((s) => s.paymentMode == 'mobile_money')),
+      expenses.where((e) => e.source == 'cash').fold<double>(0, (a, e) => a + e.amount),
+      paid('cash'),
+      paid('mobile_money'),
+    );
+  }
+
+  final double salesCash;
+  final double salesMobile;
+  final double expensesCash;
+  final double debtCash;
+  final double debtMobile;
+
+  double get expected => salesCash + debtCash - expensesCash;
 }
 
 // ---------------------------------------------------------------------------

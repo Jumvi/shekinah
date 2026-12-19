@@ -180,8 +180,9 @@ double distanceMeters(double lat1, double lng1, double lat2, double lng2) {
 /// Pourquoi ce pointage serait refusé, ou null s'il est permis.
 /// Une boutique pas encore placée sur la carte ne contrôle pas la position.
 String? positionRefusal(Shop? shop, PunchPosition? p) {
-  if (shop == null || !shop.hasLocation) return null;
+  // Le serveur refuse une position simulée même si la boutique n'est pas encore sur la carte.
   if (p?.mocked ?? false) return 'Position simulée : désactivez toute application de fausse localisation.';
+  if (shop == null || !shop.hasLocation) return null;
   if (p == null) return 'Position GPS introuvable : activez la localisation et réessayez dans la boutique.';
   final margin = p.accuracy.clamp(0, _maxAccuracyMargin);
   if (distanceMeters(p.lat, p.lng, shop.lat!, shop.lng!) - margin > shop.radius) {

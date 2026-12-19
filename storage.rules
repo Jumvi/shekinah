@@ -1,13 +1,16 @@
 rules_version = '2';
 
-// Photos des produits : lisibles par tout utilisateur connecté,
-// écrites par le propriétaire (le rôle est vérifié dans Firestore).
+// Photos des produits : lisibles par tout compte actif, écrites par le propriétaire.
+// Un compte désactivé (employé parti) n'y a plus accès, même avec un jeton encore valable.
 service firebase.storage {
   match /b/{bucket}/o {
+    function profile() { return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data; }
+    function active() { return request.auth != null && profile().active == true; }
+
     match /products/{productId}/{fileName} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null
-        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'owner'
+      allow read: if active();
+      allow write: if active()
+        && profile().role == 'owner'
         && request.resource.size < 3 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
     }

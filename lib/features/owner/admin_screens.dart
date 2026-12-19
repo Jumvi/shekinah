@@ -50,6 +50,9 @@ class MoreScreen extends ConsumerWidget {
             item('Présences', 'Pointages, retards, absences et horaires', Icons.how_to_reg_outlined,
                 () => context.push('/owner/attendance')),
             const Divider(),
+            item('Caisses', 'Ouvertures, fermetures, écarts et réouverture', Icons.point_of_sale_outlined,
+                () => context.push('/owner/cash')),
+            const Divider(),
             item('Autorisations du gérant', 'Fonctions ouvertes au gérant', Icons.lock_open_outlined,
                 () => context.push('/owner/permissions')),
             const Divider(),
@@ -171,8 +174,10 @@ class UsersScreen extends ConsumerWidget {
                 itemBuilder: (_) => [
                   const PopupMenuItem(value: 'code', child: Text('Nouveau code de connexion')),
                   if (!u.activated) const PopupMenuItem(value: 'email', child: Text('Corriger l’e-mail')),
-                  if (u.realRole == Role.manager && (me.isOwner || me.isAdmin))
-                    const PopupMenuItem(value: 'shops', child: Text('Boutiques du gérant')),
+                  if (me.isOwner || me.isAdmin)
+                    PopupMenuItem(
+                        value: 'shops',
+                        child: Text(u.realRole == Role.manager ? 'Boutiques du gérant' : 'Changer de boutique')),
                   if (u.phoneLinked) const PopupMenuItem(value: 'phone', child: Text('Retirer son téléphone de pointage')),
                 ],
               ),

@@ -9,11 +9,44 @@ import 'package:gestion_boutiques/core/format.dart';
 import 'package:gestion_boutiques/core/widgets.dart';
 import 'package:gestion_boutiques/data/demo_repository.dart';
 import 'package:gestion_boutiques/data/providers.dart';
+import 'package:gestion_boutiques/core/attendance.dart';
+import 'package:gestion_boutiques/features/seller/cash_gate.dart';
 import 'package:gestion_boutiques/features/seller/pos_screens.dart';
 import 'package:gestion_boutiques/main.dart';
 import 'package:gestion_boutiques/models/models.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart' show Intl;
+
+/// Heures de caisse de toute la journée, pour que les tests ne dépendent pas de l'heure.
+Future<void> allDayTill(DemoRepository r) async {
+  final s = await r.attendanceSettings().first;
+  await r.saveAttendanceSettings(AttendanceSettings(
+      startDay: s.startDay,
+      general: const WorkSchedule(cashOpen: '00:00', cashClose: '23:59'),
+      shops: const {},
+      closedDays: s.closedDays));
+}
+
+/// Pointe l'arrivée sur la tablette (code du mode test) puis ouvre la caisse du jour.
+Future<void> punchAndOpen(DemoRepository r, UserProfile u, {PunchPosition? at}) async {
+  await allDayTill(r);
+  r.declarePunch(
+      Punch(
+          uid: u.id,
+          shopId: u.shopId!,
+          type: PunchType.arrival,
+          at: DateTime.now(),
+          signature: '',
+          tabletId: 'demo',
+          code: demoPunchCode,
+          position: at),
+      by: u.id);
+  await Future<void>.delayed(Duration.zero);
+  await r.openCashSession(u);
+}
+
+const _owner = UserProfile(
+    id: 'p', name: 'Propriétaire', email: '', phone: '', role: Role.owner, shopId: null, active: true, permissions: []);
 
 void main() {
   setUpAll(() {
@@ -53,7 +86,10 @@ void main() {
     Future<int> qty(String product, [String shop = 'kananga']) async =>
         (await r.stock(shopId: shop).first).firstWhere((s) => s.productId == product).qty;
 
-    setUp(() => r = DemoRepository());
+    setUp(() async {
+      r = DemoRepository();
+      await punchAndOpen(r, seller);
+    });
 
     test('une vente sort du stock et entre dans le bénéfice', () async {
       final before = await report(r, DateTime.now(), PeriodKind.day);
@@ -75,8 +111,9 @@ void main() {
     });
 
     test('une dette confirmée se retrouve et se rembourse en plusieurs fois', () async {
-      const other = UserProfile(
-          id: 'autre', name: 'Autre', email: '', phone: '', role: Role.seller, shopId: 'kananga', active: true, permissions: []);
+      // Un autre vendeur de Kananga, avec sa propre caisse.
+      final other = (await r.users().first).firstWhere((u) => u.role == Role.seller && u.shopId == 'kananga');
+      await punchAndOpen(r, other);
       await r.createSale(
           seller: seller, lines: [line], mode: PaymentMode.debt, customerName: 'Garage Ilunga', customerPhone: '0812345678');
       expect(await r.openDebts('kananga').first, isEmpty);
@@ -99,7 +136,7 @@ void main() {
       expect(settled.debt!.status, 'paid');
       expect(settled.debt!.remaining, 0);
       expect(await r.openDebts('kananga').first, isEmpty);
-      final today = await r.myDebtPaymentsSince('kananga', 'autre', DateTime.now().subtract(const Duration(hours: 1))).first;
+      final today = await r.myDebtPaymentsSince('kananga', other.id, DateTime.now().subtract(const Duration(hours: 1))).first;
       expect(today.where((p) => !p.isRejected).map((p) => p.amount), [20, 50]);
     });
 
@@ -162,6 +199,190 @@ void main() {
       await r.receiveTransfer(t.id, '');
       expect((await r.product('pneu').first)!.totalQty, p.totalQty * 2);
     });
+  });
+
+  group('caisse du vendeur', () {
+    const seller = UserProfile(
+        id: demoUserId, name: 'Test', email: '', phone: '', role: Role.seller, shopId: 'kananga', active: true, permissions: []);
+    const line = SaleLine(productId: 'pneu', name: 'Pneu', qty: 1, unitPrice: 35);
+    Future<void> sell(DemoRepository r) => r.createSale(seller: seller, lines: [line], mode: PaymentMode.cash);
+    Future<void> spend(DemoRepository r, UserProfile by) => r.addExpense(
+        by: by, amount: 3, category: 'Transport', shopId: by.shopId, note: '', date: DateTime.now());
+
+    test('pointage, ouverture, fermeture jusqu’au lendemain, réouverture par le propriétaire', () async {
+      final r = DemoRepository();
+      await allDayTill(r);
+      final today = shopDay(DateTime.now());
+
+      // Sans caisse : ni vente, ni dépense, ni ouverture avant le pointage.
+      await expectLater(sell(r), throwsA(contains('Caisse fermée')));
+      await expectLater(spend(r, seller), throwsA(contains('Caisse fermée')));
+      await expectLater(r.openCashSession(seller), throwsA(contains('Pointez')));
+
+      // Pointage puis ouverture ; une seule ouverture par jour.
+      await punchAndOpen(r, seller);
+      await expectLater(r.openCashSession(seller), throwsA(contains('déjà')));
+      final open = (await r.cashSession(seller.id, today).first)!;
+      expect(open.isOpen, isTrue);
+      await sell(r);
+      await spend(r, seller);
+
+      // Fermée : tout est refusé, même rouvrir soi-même.
+      await r.closeCashSession(session: open, salesCash: 35, salesMobile: 0, expensesCash: 3, counted: 30);
+      final closed = (await r.cashSession(seller.id, today).first)!;
+      expect((closed.isOpen, closed.expected, closed.gap), (false, 32, -2));
+      await expectLater(sell(r), throwsA(contains('Caisse fermée')));
+      await expectLater(spend(r, seller), throwsA(contains('Caisse fermée')));
+      await expectLater(r.openCashSession(seller), throwsA(contains('déjà')));
+      final debt = (await r.openDebts('kolwezi-centre').first).single;
+      await expectLater(r.payDebt(seller: seller, sale: debt, amount: 5, mode: PaymentMode.cash), throwsA(contains('Caisse fermée')));
+
+      // Le propriétaire rouvre : la vente repasse, la réouverture est comptée.
+      await r.reopenCashSession(closed, _owner);
+      await sell(r);
+      expect((await r.cashSession(seller.id, today).first)!.reopenCount, 1);
+      expect((await r.cashSessionsOn(today).first).map((c) => c.uid), [seller.id]);
+
+      // Un gérant ou un magasinier n'a pas de caisse.
+      await spend(r, const UserProfile(
+          id: 'g', name: 'G', email: '', phone: '', role: Role.manager, shopId: 'kananga', active: true, permissions: []));
+    });
+
+    test('hors des heures de caisse, l’ouverture est refusée', () async {
+      final r = DemoRepository();
+      final s = await r.attendanceSettings().first;
+      // Intervalle vide : aucune heure n'est permise.
+      await r.saveAttendanceSettings(AttendanceSettings(
+          startDay: s.startDay, general: const WorkSchedule(cashOpen: '23:59', cashClose: '23:59')));
+      r.declarePunch(
+          Punch(uid: seller.id, shopId: 'kananga', type: PunchType.arrival, at: DateTime.now(), signature: '', tabletId: 'demo', code: demoPunchCode),
+          by: seller.id);
+      await Future<void>.delayed(Duration.zero);
+      await expectLater(r.openCashSession(seller), throwsA(contains('La caisse s’ouvre entre 23:59 et 23:59')));
+    });
+
+    test('étapes affichées au vendeur', () {
+      const schedule = WorkSchedule(cashOpen: '08:00', cashClose: '17:00');
+      final morning = DateTime.utc(2026, 12, 15, 7); // 09:00 à la boutique
+      final night = DateTime.utc(2026, 12, 15, 16); // 18:00 à la boutique
+      final punched = Attendance(uid: 'u', userName: '', shopId: 'k', day: '2026-12-15', checkIn: morning);
+      TillStep step(CashSession? s, Attendance? a, DateTime now) =>
+          tillStep(session: s, today: a, schedule: schedule, now: now);
+      expect(step(null, null, morning), TillStep.needPunch);
+      expect(step(null, punched, night), TillStep.outsideHours);
+      expect(step(null, punched, morning), TillStep.canOpen);
+      const s = CashSession(id: 'u_2026-12-15', uid: 'u', shopId: 'k', sellerName: '', day: '2026-12-15', isOpen: true);
+      expect(step(s, punched, night), TillStep.open);
+      expect(step(s.close(at: night, salesCash: 0, salesMobile: 0, expensesCash: 0, debtCash: 0, debtMobile: 0, counted: 0), punched, morning),
+          TillStep.closed);
+      // Par défaut, les heures de caisse sont celles de la boutique.
+      expect((const WorkSchedule(open: '07:30', close: '18:00').cashOpen, const WorkSchedule().cashAllowedAt('17:00')), ('07:30', false));
+    });
+  });
+
+  testWidgets('écrans de la caisse : pointer, ouvrir, fermer, rouvrir par le propriétaire', (tester) async {
+    tester.view.physicalSize = const Size(1400, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const AppRoot(startInDemo: true, child: GestionBoutiquesApp()));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(tester.element(find.byType(GestionBoutiquesApp)));
+    final demo = container.read(repositoryProvider) as DemoRepository;
+    void ignoreOverflow() {
+      for (Object? e = tester.takeException(); e != null; e = tester.takeException()) {
+        expect('$e', anyOf(contains('overflowed'), contains('Multiple exceptions')));
+      }
+    }
+
+    Future<void> open(String path) async {
+      container.read(routerProvider).go(path);
+      await tester.pumpAndSettle();
+      ignoreOverflow();
+    }
+
+    await tester.runAsync(() => allDayTill(demo));
+    await demo.setView(demoUserId, Role.seller, 'kolwezi-centre');
+    await tester.pumpAndSettle();
+    await open('/seller');
+    expect(find.text('Pointez votre arrivée'), findsOneWidget);
+    await open('/seller/expense');
+    expect(find.text('Pointez votre arrivée'), findsOneWidget);
+
+    // Arrivée pointée : le bouton d'ouverture apparaît.
+    demo.declarePunch(
+        Punch(
+            uid: demoUserId,
+            shopId: 'kolwezi-centre',
+            type: PunchType.arrival,
+            at: DateTime.now(),
+            signature: '',
+            tabletId: 'demo',
+            code: demoPunchCode,
+            position: const PunchPosition(lat: -10.7167, lng: 25.4667, accuracy: 8)),
+        by: demoUserId);
+    await tester.pumpAndSettle();
+    await open('/seller');
+    await tester.tap(find.widgetWithText(FilledButton, 'Ouvrir ma caisse'));
+    await tester.pumpAndSettle();
+    ignoreOverflow();
+    expect(find.text('Pointez votre arrivée'), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Ouvrir ma caisse'), findsNothing);
+
+    // Fermeture avec confirmation.
+    await open('/seller/cash');
+    expect(find.textContaining('Caisse ouverte depuis'), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextField, 'Montant compté dans le tiroir'), '0');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Fermer la caisse'));
+    await tester.pumpAndSettle();
+    expect(find.text('Fermer la caisse ?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Fermer la caisse'));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Caisse fermée à'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Fermer la caisse'), findsNothing);
+    await open('/seller');
+    expect(find.text('Caisse fermée'), findsOneWidget);
+    await open('/seller/checkout');
+    expect(find.text('Caisse fermée'), findsOneWidget);
+
+    // Le propriétaire voit la caisse fermée et la rouvre.
+    await demo.setView(demoUserId, Role.owner, null);
+    await tester.pumpAndSettle();
+    await open('/owner/cash');
+    expect(find.textContaining('Compte test'), findsWidgets);
+    await tester.tap(find.widgetWithText(TextButton, 'Rouvrir'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Rouvrir').last);
+    await tester.pumpAndSettle();
+    ignoreOverflow();
+    expect(find.text('Ouverte'), findsOneWidget);
+    expect(find.text('CAISSE PAS OUVERTE'), findsOneWidget); // les autres vendeurs n'ont pas ouvert
+    expect(find.text('Joël Kabeya'), findsOneWidget);
+
+    await demo.setView(demoUserId, Role.seller, 'kolwezi-centre');
+    await tester.pumpAndSettle();
+    await open('/seller/cash');
+    expect(find.textContaining('rouverte par le propriétaire'), findsOneWidget);
+  });
+
+  testWidgets('adresse d’une boutique : listes préremplies, ville connue sans province', (tester) async {
+    tester.view.physicalSize = const Size(1400, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const AppRoot(startInDemo: true, child: GestionBoutiquesApp()));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(tester.element(find.byType(GestionBoutiquesApp)));
+    container.read(routerProvider).go('/owner/shops');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('N° 12, avenue Lumumba, quartier Centre-ville, commune Dilala, Kolwezi, Lualaba'), findsOneWidget);
+    await tester.tap(find.byTooltip('Adresse et emplacement').at(1)); // Kolwezi Centre
+    await tester.pumpAndSettle();
+    expect(find.text('Lualaba'), findsOneWidget);
+    expect(find.text('Ville de Kolwezi'), findsOneWidget);
+    expect(find.text('Dilala'), findsOneWidget);
+    expect(find.text('Je suis sur place : ma position'), findsOneWidget);
+    tester.takeException(); // tuiles de la carte : pas de réseau dans les tests
   });
 
   testWidgets('tous les rôles s’affichent', (tester) async {
@@ -227,10 +448,13 @@ void main() {
         checkErrors();
       }
 
-      // Vendeur : prix réduit, motif obligatoire.
+      // Vendeur : prix réduit, motif obligatoire. Il pointe et ouvre sa caisse d'abord.
       await demo.setView(demoUserId, Role.seller, 'kolwezi-centre');
       await tester.pumpAndSettle();
       checkErrors();
+      await tester.runAsync(() => punchAndOpen(demo as DemoRepository, container.read(meProvider),
+          at: const PunchPosition(lat: -10.7167, lng: 25.4667, accuracy: 8)));
+      await tester.pumpAndSettle();
       container.read(cartProvider.notifier).add(container.read(productsProvider).value!.firstWhere((p) => p.id == 'piston'));
       await open('/seller/checkout');
       FilledButton confirm() => tester.widget(find.widgetWithText(FilledButton, 'Valider la vente'));

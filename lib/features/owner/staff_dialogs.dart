@@ -201,17 +201,40 @@ class ShopsPicker extends ConsumerWidget {
   }
 }
 
+/// Boutiques d'un employé : plusieurs pour un gérant, une seule pour un vendeur ou un magasinier.
 Future<void> showManagerShops(BuildContext context, WidgetRef ref, UserProfile u) async {
+  final manager = u.realRole == Role.manager;
   var selected = u.shopIds;
   final result = await showDialog<List<String>>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setState) => AlertDialog(
-        title: Text('Boutiques de ${u.name}'),
+        title: Text(manager ? 'Boutiques de ${u.name}' : 'Boutique de ${u.name}'),
         content: SizedBox(
           width: 420,
           child: SingleChildScrollView(
-            child: ShopsPicker(selected: selected, onChanged: (v) => setState(() => selected = v)),
+            child: manager
+                ? ShopsPicker(selected: selected, onChanged: (v) => setState(() => selected = v))
+                : Consumer(builder: (ctx, ref, _) {
+                    final shops = ref.watch(shopsProvider).valueOrNull ?? const <Shop>[];
+                    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Wrap(spacing: 8, runSpacing: 8, children: [
+                        for (final s in shops)
+                          ChoiceChip(
+                            label: Text(s.name),
+                            selected: selected.firstOrNull == s.id,
+                            onSelected: (_) => setState(() => selected = [s.id]),
+                          ),
+                      ]),
+                      const SizedBox(height: 12),
+                      if (u.realRole == Role.seller)
+                        const InfoNote(
+                          text: 'Sa caisse et ses pointages passent à la nouvelle boutique. '
+                              'Si sa caisse est ouverte, demandez-lui de la fermer avant le changement.',
+                          tone: Tone.warning,
+                        ),
+                    ]);
+                  }),
           ),
         ),
         actions: [
@@ -226,5 +249,5 @@ Future<void> showManagerShops(BuildContext context, WidgetRef ref, UserProfile u
   );
   if (result == null || !context.mounted) return;
   await runAction(context, () => ref.read(repositoryProvider).setManagerShops(u.id, result),
-      success: 'Boutiques enregistrées.');
+      success: manager ? 'Boutiques enregistrées.' : 'Boutique changée.');
 }

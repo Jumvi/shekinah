@@ -5,7 +5,7 @@ Une seule application (Android, iOS et web) pour piloter un réseau de boutiques
 | Rôle | Espace | Ce qu'il fait |
 | --- | --- | --- |
 | Propriétaire | `/owner` | Tableau de bord (chiffre d'affaires, pièces, dépenses, bénéfice réel), stock de toutes les boutiques, prix unique, commandes, demandes à valider, utilisateurs, autorisations du gérant, salaires et charges fixes |
-| Vendeur | `/seller` | Caisse avec catalogue, disponibilité dans les autres boutiques, paiement (espèces, Mobile Money, dette), dépenses, produits demandés, commandes clients, retours et échanges, fermeture de caisse |
+| Vendeur | `/seller` | Ouverture de caisse après pointage, caisse avec catalogue, disponibilité dans les autres boutiques, paiement (espèces, Mobile Money, dette), dépenses, produits demandés, commandes clients, retours et échanges, fermeture de caisse |
 | Gérant | `/stock` | Stock de ses boutiques, corrections de quantité et photos, entrées, transferts, pièces abîmées, dépenses, et les fonctions que le propriétaire lui a ouvertes (validées par le propriétaire) |
 | Magasinier | `/stock` | Stock de sa boutique, entrées, transferts, pièces abîmées, dépenses |
 
@@ -213,12 +213,26 @@ n'attend pas. Le serveur compare au prix catalogue : un prix plus bas non signal
 tout dans « Réductions et corrections ». Calcul en deux langages : `saleDiscount` dans `functions/src/stock.ts` et
 `lib/core/discount.dart`.
 
+**Changer un employé de boutique.** Utilisateurs › ⋯ › Changer de boutique (propriétaire ou super admin,
+`setManagerShops`) : une boutique pour un vendeur ou un magasinier, plusieurs pour un gérant. Ses pointages et sa caisse
+suivent la nouvelle boutique ; un vendeur dont la caisse est ouverte doit la fermer avant.
+
+**Employé parti : suspendre le compte.** `setUserActive` désactive la connexion et révoque ses sessions ; l'application
+le déconnecte aussitôt et les règles (Firestore et Storage) lui refusent toute lecture et écriture, même avec un jeton
+encore valable. Ses ventes et présences restent. Vérifié par `npm run test:rules` et `npm run test:e2e`.
+
 **Supprimer un compte.** Super admin seulement, dans Utilisateurs › ⋯ (`deleteUser`). C'est définitif ; ventes,
 dépenses et présences restent. Pour bloquer quelqu'un temporairement, le suspendre.
 
+**Adresse des boutiques.** Province, puis ville ou territoire, puis commune, choisies dans les listes de la RDC
+(`lib/core/drc_places.dart` : 26 provinces, villes, communes, territoires ; « Autre… » pour un nom absent), puis quartier,
+avenue et numéro. Toucher la carte sur la boutique, ou « Je suis sur place », place le point et remplit les champs vides
+d'après OpenStreetMap ; « Remplacer par l'adresse trouvée » écrase les autres. Avant l'enregistrement, l'adresse, le point
+et le rayon sont rappelés ; une position GPS à plus de 50 m près demande confirmation.
+
 **Mise en service**, dans Présences › Horaires et emplacements :
 
-1. Enregistrer l'horaire général : les absences comptent à partir de ce jour.
+1. Enregistrer l'horaire général : les absences comptent à partir de ce jour. Il contient aussi les heures de caisse.
 2. Régler l'emplacement et le rayon de chaque boutique, sur place.
 3. Sur la tablette, connecté en propriétaire : « Enregistrer cet appareil comme tablette ». Se déconnecter, puis y laisser
    un compte de la boutique. La tablette doit être à l'heure automatique, sinon ses QR sont refusés.
@@ -231,29 +245,46 @@ dépenses et présences restent. Pour bloquer quelqu'un temporairement, le suspe
 | Téléphone (application Android) | scanner le QR de la tablette, puis empreinte | QR signé, changé toutes les 30 s ; clé du téléphone lié (un par personne) |
 | Tablette | son nom, son code à 4 chiffres, photo | clé de la tablette ; code, bloqué 15 min après 5 erreurs |
 
-L'application déclare (`attendancePunches`), `onPunchCreated` vérifie et tient `attendance`. Sont acceptés mais « à
-vérifier » : hors du rayon, position inconnue ou simulée, plus de 10 minutes d'écart avec l'heure du serveur (donc aussi
-un pointage hors ligne envoyé plus tard), photo manquante. Une correction demande un motif et garde les anciennes valeurs.
+L'application déclare (`attendancePunches`), `onPunchCreated` vérifie et tient `attendance`. Sont refusés : hors du
+rayon, sans position GPS (boutique placée sur la carte), position simulée, code faux, seconde arrivée, départ avant
+l'arrivée. Sont acceptés mais « à vérifier » : plus de 10 minutes d'écart avec l'heure du serveur (donc aussi un
+pointage hors ligne envoyé plus tard), photo manquante. Une correction demande un motif et garde les anciennes valeurs.
 Les présences ne changent ni les salaires ni le bénéfice.
 
 Les calculs existent en deux langages, à changer ensemble : `functions/src/attendance.ts` et `lib/core/attendance.dart`.
 
+## Caisse du vendeur
+
+Une caisse par vendeur et par jour de la boutique : `cashSessions/<compte>_<jour>`.
+
+1. **Ouverture** : seulement après un pointage d'arrivée accepté ce jour-là (ou saisi par un responsable), et dans les
+   heures de caisse fixées par le propriétaire (Présences › Horaires : « Ouverture de la caisse dès… jusqu'à… » ;
+   par défaut, l'horaire de la boutique).
+2. **Caisse ouverte** : ventes, dépenses de caisse et encaissements de dettes portent `cashSessionId` ; les règles les
+   refusent si cette caisse n'est pas ouverte. Une vente faite hors ligne part avant la fermeture et reste acceptée.
+3. **Fermeture** : montant compté, écart signalé, puis plus rien jusqu'au lendemain. Le vendeur ne peut pas rouvrir.
+4. **Réouverture** : le propriétaire seul, dans Caisses (menu Plus), comptée dans `reopenCount`.
+
+Les mêmes conditions sont dans `firestore.rules` (`checkedInToday`, `inCashHours`, `tillOpen`), dans le mode test
+(`lib/data/demo_repository.dart`) et dans l'écran `CashGate` (`lib/features/seller/cash_gate.dart`). Le gérant et le
+magasinier n'ont pas de caisse.
+
 ## Vérifications
 
 ```bash
-flutter analyze
-flutter test
-cd functions && npm test          # calcul du bénéfice, CMP, alertes de rupture
+fvm flutter analyze
+fvm flutter test                  # écrans, mode test, caisse, adresses
+cd functions && npm test          # calcul du bénéfice, CMP, alertes de rupture, pointages
+npm run test:rules                # règles Firestore sur l’émulateur (caisse, compte suspendu)
+npm run test:e2e                  # de bout en bout avec les Functions : pointage, caisse, vente, stock, comptes
 ```
-
-Les fonctions serveur sont compilées et testées. Le code Flutter n'a pas pu être compilé dans l'environnement où il a été écrit : lancez `flutter analyze` en premier et corrigez les éventuels avertissements de version de paquets (`flutter pub upgrade --major-versions` si besoin).
 
 ## Données Firestore
 
 | Collection | Contenu | Écrit par |
 | --- | --- | --- |
 | `users` | profil, rôle, boutiques, autorisations du gérant | Functions ; boutique ouverte par le gérant |
-| `shops`, `settings/app`, `settings/catalog` | boutiques, taux du dollar, engins, marques, catégories | propriétaire |
+| `shops`, `settings/app`, `settings/catalog` | boutiques (province, ville ou territoire, commune, quartier, avenue, numéro, point et rayon), taux du dollar, engins, marques, catégories | propriétaire |
 | `products` | catalogue, prix unique, coût moyen, quantité totale | propriétaire ; coût et quantité par Functions |
 | `stock` (`<boutique>_<produit>`) | quantité par boutique | Functions uniquement |
 | `movements` | historique de chaque mouvement de stock, corrections comprises (avant, après, motif) | Functions uniquement |
@@ -266,11 +297,11 @@ Les fonctions serveur sont compilées et testées. Le code Flutter n'a pas pu ê
 | `stockAlerts` | ruptures, recalculées chaque nuit | Functions uniquement |
 | `attendancePunches`, `punchPhotos` | pointages déclarés et leurs photos (supprimées après 60 jours) | personnel ; vérification par Functions |
 | `attendance` (`<compte>_<jour>`) | journée de chaque personne et corrections | Functions uniquement |
-| `settings/attendance` | horaires, jours fermés, mise en service | propriétaire |
+| `settings/attendance` | horaires, heures de caisse, jours fermés, mise en service | propriétaire |
 | `attendanceDevices` | tablettes de pointage | Functions ; retrait par le propriétaire |
 | `userPhotos` | photos de profil | chacun la sienne |
 | `userSecrets`, `deviceSecrets` | codes hachés, clés des téléphones et des tablettes | Functions ; illisibles par l'application |
-| `cashSessions` | fermetures de caisse et écarts | vendeur |
+| `cashSessions` (`<compte>_<jour>`) | ouverture, fermeture, écart et réouvertures de la caisse | vendeur ; réouverture par le propriétaire |
 
 ## Suite du travail
 

@@ -16,7 +16,9 @@
     "seed": "tsc && node lib/scripts/seed.js",
     "seed:emulator": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9098 GCLOUD_PROJECT=gestion-boutiques-cd npm run seed",
     "start:server": "node lib/server.js",
-    "bootstrap:admin": "tsc && node lib/scripts/bootstrap-admin.js"
+    "bootstrap:admin": "tsc && node lib/scripts/bootstrap-admin.js",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-rules \"node --test rules-tests/rules.test.mjs\"",
+    "test:e2e": "npm run build && firebase emulators:exec --only auth,firestore,functions --project demo-e2e \"node --test rules-tests/e2e.test.mjs\""
   },
   "dependencies": {
     "express": "^4.22.3",

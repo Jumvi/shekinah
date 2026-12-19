@@ -320,9 +320,12 @@ class _UserActions extends ConsumerWidget {
         if (!user.activated)
           const PopupMenuItem(
               value: 'email', child: ListTile(leading: Icon(Icons.alternate_email), title: Text('Corriger l’e-mail'))),
-        if (user.realRole == Role.manager)
-          const PopupMenuItem(
-              value: 'shops', child: ListTile(leading: Icon(Icons.storefront_outlined), title: Text('Boutiques du gérant'))),
+        if (shopRoles.contains(user.realRole))
+          PopupMenuItem(
+              value: 'shops',
+              child: ListTile(
+                  leading: const Icon(Icons.storefront_outlined),
+                  title: Text(user.realRole == Role.manager ? 'Boutiques du gérant' : 'Changer de boutique'))),
         if (user.realRole == Role.manager)
           const PopupMenuItem(
               value: 'access', child: ListTile(leading: Icon(Icons.lock_open_outlined), title: Text('Autorisations'))),

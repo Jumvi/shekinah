@@ -242,6 +242,8 @@ class Shop {
     this.lat,
     this.lng,
     this.radius = defaultRadius,
+    this.province = '',
+    this.territoire = '',
     this.commune = '',
     this.quartier = '',
     this.avenue = '',
@@ -253,9 +255,13 @@ class Shop {
 
   final String id;
   final String name;
-  final String city;
 
-  /// Adresse : commune, quartier, avenue et numéro.
+  /// Province (« Lualaba »), puis ville (« Kolwezi ») ou, hors ville, territoire (« Mutshatsha »).
+  final String province;
+  final String city;
+  final String territoire;
+
+  /// Adresse : commune (ou cité, secteur, chefferie en territoire), quartier, avenue et numéro.
   final String commune;
   final String quartier;
   final String avenue;
@@ -268,20 +274,36 @@ class Shop {
 
   bool get hasLocation => lat != null && lng != null;
 
-  /// « N° 12, avenue Lumumba, quartier Mutoshi, commune Dilala, Kolwezi »
+  /// « N° 12, avenue Lumumba, quartier Mutoshi, commune Dilala, Kolwezi, Lualaba »
   String get address => [
         if (numero.isNotEmpty) 'N° $numero',
         if (avenue.isNotEmpty) 'avenue $avenue',
         if (quartier.isNotEmpty) 'quartier $quartier',
-        if (commune.isNotEmpty) 'commune $commune',
+        if (commune.isNotEmpty) territoire.isNotEmpty && city.isEmpty ? commune : 'commune $commune',
         if (city.isNotEmpty) city,
+        if (territoire.isNotEmpty) 'territoire de $territoire',
+        if (province.isNotEmpty) province,
       ].join(', ');
 
-  Shop copyWith({double? lat, double? lng, int? radius, String? city, String? commune, String? quartier, String? avenue, String? numero, String? name}) =>
+  Shop copyWith({
+    double? lat,
+    double? lng,
+    int? radius,
+    String? province,
+    String? city,
+    String? territoire,
+    String? commune,
+    String? quartier,
+    String? avenue,
+    String? numero,
+    String? name,
+  }) =>
       Shop(
         id: id,
         name: name ?? this.name,
+        province: province ?? this.province,
         city: city ?? this.city,
+        territoire: territoire ?? this.territoire,
         lat: lat ?? this.lat,
         lng: lng ?? this.lng,
         radius: radius ?? this.radius,
@@ -296,7 +318,9 @@ class Shop {
     return Shop(
       id: d.id,
       name: _str(m['name']),
+      province: _str(m['province']),
       city: _str(m['city']),
+      territoire: _str(m['territoire']),
       lat: (m['lat'] as num?)?.toDouble(),
       lng: (m['lng'] as num?)?.toDouble(),
       radius: (m['radius'] as num?)?.round() ?? defaultRadius,
@@ -1484,7 +1508,15 @@ class Attendance {
 
 /// Horaire d'ouverture (mêmes valeurs par défaut que functions/src/attendance.ts).
 class WorkSchedule {
-  const WorkSchedule({this.open = '08:00', this.close = '17:00', this.days = const [1, 2, 3, 4, 5, 6], this.tolerance = 15});
+  const WorkSchedule({
+    this.open = '08:00',
+    this.close = '17:00',
+    this.days = const [1, 2, 3, 4, 5, 6],
+    this.tolerance = 15,
+    String? cashOpen,
+    String? cashClose,
+  })  : _cashOpen = cashOpen,
+        _cashClose = cashClose;
 
   final String open;
   final String close;
@@ -1495,13 +1527,33 @@ class WorkSchedule {
   /// Minutes admises avant de compter un retard.
   final int tolerance;
 
-  Map<String, dynamic> toMap() => {'open': open, 'close': close, 'days': days, 'tolerance': tolerance};
+  final String? _cashOpen;
+  final String? _cashClose;
+
+  /// Heures où la caisse peut être ouverte ; par défaut, celles de la boutique.
+  /// Même règle que inCashHours dans firestore.rules.
+  String get cashOpen => _cashOpen ?? open;
+  String get cashClose => _cashClose ?? close;
+
+  /// Vrai si la caisse peut être ouverte à cette heure de la boutique (« 08:05 »).
+  bool cashAllowedAt(String time) => time.compareTo(cashOpen) >= 0 && time.compareTo(cashClose) < 0;
+
+  Map<String, dynamic> toMap() => {
+        'open': open,
+        'close': close,
+        'days': days,
+        'tolerance': tolerance,
+        'cashOpen': cashOpen,
+        'cashClose': cashClose,
+      };
 
   factory WorkSchedule.fromMap(Map<String, dynamic> m, [WorkSchedule base = const WorkSchedule()]) => WorkSchedule(
         open: m['open'] as String? ?? base.open,
         close: m['close'] as String? ?? base.close,
         days: (m['days'] as List?)?.map((e) => (e as num).toInt()).toList() ?? base.days,
         tolerance: (m['tolerance'] as num?)?.toInt() ?? base.tolerance,
+        cashOpen: m['cashOpen'] as String? ?? base._cashOpen,
+        cashClose: m['cashClose'] as String? ?? base._cashClose,
       );
 }
 
@@ -1571,4 +1623,136 @@ class TeamMember {
 
   factory TeamMember.fromMap(Map<String, dynamic> m) =>
       TeamMember(uid: _str(m['uid']), name: _str(m['name']), hasPunchCode: m['hasPunchCode'] == true);
+}
+
+// ---------------------------------------------------------------------------
+// Caisse du vendeur
+// ---------------------------------------------------------------------------
+
+/// Caisse d'un vendeur pour un jour de la boutique : `cashSessions/{uid}_{jour}`.
+/// Elle s'ouvre après un pointage d'arrivée accepté ; une fois fermée, elle le reste jusqu'au
+/// lendemain, sauf réouverture par le propriétaire (voir firestore.rules).
+class CashSession {
+  const CashSession({
+    required this.id,
+    required this.uid,
+    required this.shopId,
+    required this.sellerName,
+    required this.day,
+    required this.isOpen,
+    this.openedAt,
+    this.closedAt,
+    this.expected = 0,
+    this.counted = 0,
+    this.gap = 0,
+    this.salesCash = 0,
+    this.salesMobile = 0,
+    this.expensesCash = 0,
+    this.debtCash = 0,
+    this.debtMobile = 0,
+    this.reopenCount = 0,
+    this.reopenedAt,
+  });
+
+  static String idFor(String uid, String day) => '${uid}_$day';
+
+  final String id;
+  final String uid;
+  final String shopId;
+  final String sellerName;
+
+  /// Jour de la boutique : 2026-12-15.
+  final String day;
+  final bool isOpen;
+  final DateTime? openedAt;
+  final DateTime? closedAt;
+  final double expected;
+  final double counted;
+  final double gap;
+  final double salesCash;
+  final double salesMobile;
+  final double expensesCash;
+  final double debtCash;
+  final double debtMobile;
+  final int reopenCount;
+  final DateTime? reopenedAt;
+
+  bool get isClosed => !isOpen;
+
+  factory CashSession.fromDoc(Doc d) {
+    final m = d.data() ?? const {};
+    return CashSession(
+      id: d.id,
+      uid: _str(m['sellerId']),
+      shopId: _str(m['shopId']),
+      sellerName: _str(m['sellerName']),
+      day: _str(m['day']),
+      isOpen: m['status'] == 'open',
+      openedAt: _date(m['openedAt']),
+      closedAt: _date(m['closedAt']),
+      expected: _num(m['expected']),
+      counted: _num(m['counted']),
+      gap: _num(m['gap']),
+      salesCash: _num(m['salesCash']),
+      salesMobile: _num(m['salesMobile']),
+      expensesCash: _num(m['expensesCash']),
+      debtCash: _num(m['debtCash']),
+      debtMobile: _num(m['debtMobile']),
+      reopenCount: _int(m['reopenCount']),
+      reopenedAt: _date(m['reopenedAt']),
+    );
+  }
+
+  CashSession close({
+    required DateTime at,
+    required double salesCash,
+    required double salesMobile,
+    required double expensesCash,
+    required double debtCash,
+    required double debtMobile,
+    required double counted,
+  }) {
+    final expected = salesCash + debtCash - expensesCash;
+    return CashSession(
+      id: id,
+      uid: uid,
+      shopId: shopId,
+      sellerName: sellerName,
+      day: day,
+      isOpen: false,
+      openedAt: openedAt,
+      closedAt: at,
+      expected: expected,
+      counted: counted,
+      gap: counted - expected,
+      salesCash: salesCash,
+      salesMobile: salesMobile,
+      expensesCash: expensesCash,
+      debtCash: debtCash,
+      debtMobile: debtMobile,
+      reopenCount: reopenCount,
+      reopenedAt: reopenedAt,
+    );
+  }
+
+  CashSession reopen(DateTime at) => CashSession(
+        id: id,
+        uid: uid,
+        shopId: shopId,
+        sellerName: sellerName,
+        day: day,
+        isOpen: true,
+        openedAt: openedAt,
+        closedAt: closedAt,
+        expected: expected,
+        counted: counted,
+        gap: gap,
+        salesCash: salesCash,
+        salesMobile: salesMobile,
+        expensesCash: expensesCash,
+        debtCash: debtCash,
+        debtMobile: debtMobile,
+        reopenCount: reopenCount + 1,
+        reopenedAt: at,
+      );
 }

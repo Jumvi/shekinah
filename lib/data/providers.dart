@@ -243,3 +243,34 @@ final punchPhotoProvider =
 
 final userPhotoProvider =
     StreamProvider.autoDispose.family<Uint8List?, String>((ref, uid) => ref.watch(repositoryProvider).userPhoto(uid));
+
+// ---------------------------------------------------------------- caisse du vendeur
+
+/// Jour de la boutique, relu chaque minute : à minuit, la caisse de la veille laisse place à celle du jour.
+final shopDayProvider = StreamProvider<String>((ref) async* {
+  yield shopDay(DateTime.now());
+  yield* Stream.periodic(const Duration(minutes: 1), (_) => shopDay(DateTime.now())).distinct();
+});
+
+String _today(Ref ref) => ref.watch(shopDayProvider).valueOrNull ?? shopDay(DateTime.now());
+
+/// Caisse du vendeur connecté pour le jour de la boutique (null tant qu'elle n'est pas ouverte).
+final myCashSessionProvider = StreamProvider<CashSession?>((ref) {
+  final me = ref.watch(meProvider);
+  return ref.watch(repositoryProvider).cashSession(me.id, _today(ref));
+});
+
+/// Présence du jour du compte connecté : l'arrivée acceptée ouvre le droit d'ouvrir la caisse.
+final myAttendanceTodayProvider = StreamProvider<Attendance?>((ref) {
+  final me = ref.watch(meProvider);
+  final today = _today(ref);
+  final tomorrow = dayKey(DateTime.parse(today).add(const Duration(days: 1)));
+  return ref
+      .watch(repositoryProvider)
+      .attendance(today, tomorrow, uid: me.id)
+      .map((list) => list.where((a) => a.day == today).firstOrNull);
+});
+
+/// Caisses d'un jour : toutes pour le propriétaire, celles de sa boutique pour un gérant.
+final cashSessionsOnProvider = StreamProvider.autoDispose.family<List<CashSession>, String>(
+    (ref, day) => ref.watch(repositoryProvider).cashSessionsOn(day, shopId: ref.watch(managedShopProvider)));

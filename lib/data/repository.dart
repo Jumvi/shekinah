@@ -7,12 +7,16 @@ import 'package:cloud_functions/cloud_functions.dart';
 import '../core/attendance.dart';
 import '../core/config.dart';
 import '../core/discount.dart';
-import '../core/format.dart';
 import '../models/models.dart';
 import 'server.dart';
 
 /// Accès aux données. Les écritures sensibles (stock, coût moyen, décisions)
 /// sont faites par les Cloud Functions : l'application déclare, le serveur applique.
+/// Caisse du jour à laquelle se rattache une vente, une dépense ou un encaissement d'un vendeur ;
+/// null pour les autres rôles, qui n'ont pas de caisse.
+String? cashSessionIdOf(UserProfile by) =>
+    by.role == Role.seller ? CashSession.idFor(by.id, shopDay(DateTime.now())) : null;
+
 class Repository {
   Repository(this.db, this.functions);
 
@@ -302,6 +306,7 @@ class Repository {
       'date': Timestamp.fromDate(date),
       'createdBy': by.id,
       'createdByName': by.name,
+      if (cashSessionIdOf(by) case final till?) 'cashSessionId': till,
       'createdAt': FieldValue.serverTimestamp(),
     });
   }
@@ -395,6 +400,7 @@ class Repository {
       'hasDiscount': discount > 0,
       if (discount > 0) ...{'discountTotal': discount, 'discountReason': discountReason ?? ''},
       'stockApplied': false,
+      if (cashSessionIdOf(seller) case final till?) 'cashSessionId': till,
       'createdAt': FieldValue.serverTimestamp(),
     });
     wakeServer();
@@ -412,6 +418,7 @@ class Repository {
       'amount': amount,
       'paymentMode': paymentModeKey(mode),
       'applied': false,
+      if (cashSessionIdOf(seller) case final till?) 'cashSessionId': till,
       'createdAt': FieldValue.serverTimestamp(),
     });
     wakeServer();
@@ -592,8 +599,38 @@ class Repository {
     wakeServer();
   }
 
+  /// Caisse du vendeur pour un jour de la boutique (null si elle n'est pas encore ouverte).
+  Stream<CashSession?> cashSession(String uid, String day) => _c('cashSessions')
+      .doc(CashSession.idFor(uid, day))
+      .snapshots()
+      .map((d) => d.exists ? CashSession.fromDoc(d) : null);
+
+  /// Caisses d'un jour, de toutes les boutiques ou d'une seule.
+  Stream<List<CashSession>> cashSessionsOn(String day, {String? shopId}) => _inShop(_c('cashSessions'), shopId)
+      .where('day', isEqualTo: day)
+      .snapshots()
+      // Les fermetures enregistrées avant l'ouverture obligatoire (identifiant automatique) sont écartées.
+      .map((s) => _list(s, CashSession.fromDoc).where((c) => c.id == CashSession.idFor(c.uid, c.day)).toList()
+        ..sort((a, b) => a.sellerName.compareTo(b.sellerName)));
+
+  /// Ouvre la caisse du jour. Les règles exigent un pointage d'arrivée accepté ce jour-là
+  /// et refusent une seconde ouverture (le document du jour existe déjà).
+  Future<void> openCashSession(UserProfile seller) {
+    final day = shopDay(DateTime.now());
+    return _c('cashSessions').doc(CashSession.idFor(seller.id, day)).set({
+      'shopId': seller.shopId,
+      'sellerId': seller.id,
+      'sellerName': seller.name,
+      'day': day,
+      'status': 'open',
+      'reopenCount': 0,
+      'openedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// Ferme la caisse : plus aucune vente, dépense ni encaissement jusqu'au lendemain.
   Future<void> closeCashSession({
-    required UserProfile seller,
+    required CashSession session,
     required double salesCash,
     required double salesMobile,
     required double expensesCash,
@@ -602,11 +639,8 @@ class Repository {
     double debtMobile = 0,
   }) {
     final expected = salesCash + debtCash - expensesCash;
-    return _c('cashSessions').add({
-      'shopId': seller.shopId,
-      'sellerId': seller.id,
-      'sellerName': seller.name,
-      'day': monthKey(DateTime.now()) + '-${DateTime.now().day.toString().padLeft(2, '0')}',
+    return _c('cashSessions').doc(session.id).update({
+      'status': 'closed',
       'salesCash': salesCash,
       'salesMobile': salesMobile,
       'expensesCash': expensesCash,
@@ -618,6 +652,15 @@ class Repository {
       'closedAt': FieldValue.serverTimestamp(),
     });
   }
+
+  /// Le propriétaire seul rouvre une caisse fermée ; la réouverture est comptée.
+  Future<void> reopenCashSession(CashSession session, UserProfile owner) =>
+      _c('cashSessions').doc(session.id).update({
+        'status': 'open',
+        'reopenCount': session.reopenCount + 1,
+        'reopenedBy': owner.id,
+        'reopenedAt': FieldValue.serverTimestamp(),
+      });
 
   Future<void> saveFixedCharge({
     String? id,
@@ -686,11 +729,14 @@ class Repository {
   Future<void> saveAttendanceSettings(AttendanceSettings s) => _c('settings').doc('attendance').set(s.toMap());
 
   /// Crée la boutique si [id] est null ; rend son identifiant.
-  Future<String> saveShop({String? id, required String name, required String city}) async {
+  Future<String> saveShop(
+      {String? id, required String name, required String city, String province = '', String territoire = ''}) async {
     final doc = _c('shops').doc(id);
     await doc.set({
       'name': name,
+      'province': province,
       'city': city,
+      'territoire': territoire,
       if (id == null) 'createdAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
     return doc.id;
@@ -698,7 +744,9 @@ class Repository {
 
   /// Adresse et point sur la carte : le pointage n'est accepté que dans le rayon autour de ce point.
   Future<void> setShopLocation(Shop shop) => _c('shops').doc(shop.id).update({
+        'province': shop.province,
         'city': shop.city,
+        'territoire': shop.territoire,
         'commune': shop.commune,
         'quartier': shop.quartier,
         'avenue': shop.avenue,

@@ -19,6 +19,8 @@ import '../features/owner/order_screens.dart';
 import '../features/owner/shops_screen.dart';
 import '../features/owner/stock_screens.dart';
 import '../features/profile/profile_screen.dart';
+import '../features/owner/cash_sessions_screen.dart';
+import '../features/seller/cash_gate.dart';
 import '../features/seller/debt_screens.dart';
 import '../features/seller/pos_screens.dart';
 import '../features/seller/seller_screens.dart';
@@ -94,6 +96,7 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(path: 'charges', builder: (_, __) => const FixedChargesScreen()),
             GoRoute(path: 'attendance', builder: (_, __) => const TeamAttendanceScreen()),
             GoRoute(path: 'attendance/settings', builder: (_, __) => const AttendanceSettingsScreen()),
+            GoRoute(path: 'cash', builder: (_, __) => const CashSessionsScreen()),
             GoRoute(path: 'orders', builder: (_, __) => const SupplierOrdersListScreen()),
             GoRoute(
               path: 'orders/:id',
@@ -104,9 +107,12 @@ final routerProvider = Provider<GoRouter>((ref) {
               builder: (_, s) => StockEntryScreen(orderId: s.pathParameters['id'], shopId: s.pathParameters['shopId']),
             ),
           ]),
-          GoRoute(path: '/seller', builder: (_, __) => const PosScreen(), routes: [
-            GoRoute(path: 'checkout', builder: (_, __) => const CheckoutScreen()),
-            GoRoute(path: 'cash', builder: (_, __) => const CashRegisterScreen()),
+          // Vendre, dépenser ou encaisser exige la caisse du jour ouverte (voir CashGate et firestore.rules).
+          GoRoute(path: '/seller', builder: (_, __) => const CashGate(child: PosScreen()), routes: [
+            GoRoute(path: 'checkout', builder: (_, __) => const CashGate(child: CheckoutScreen())),
+            GoRoute(
+                path: 'cash',
+                builder: (_, __) => const CashGate(title: 'Ma caisse', showWhenClosed: true, child: CashRegisterScreen())),
             GoRoute(path: 'menu', builder: (_, __) => const SellerMenuScreen()),
             GoRoute(path: 'return', builder: (_, __) => const ReturnExchangeScreen()),
             GoRoute(path: 'attendance', builder: (_, __) => const MyAttendanceScreen()),
@@ -114,10 +120,12 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(path: 'profile', builder: (_, __) => const ProfileScreen()),
             GoRoute(path: 'demanded', builder: (_, __) => const DemandedProductScreen()),
             GoRoute(path: 'customer-order', builder: (_, __) => const CustomerOrderScreen()),
-            GoRoute(path: 'expense', builder: (_, __) => const AddExpenseScreen()),
+            GoRoute(path: 'expense', builder: (_, __) => const CashGate(title: 'Dépense', child: AddExpenseScreen())),
             GoRoute(path: 'requests', builder: (_, __) => const MyRequestsScreen()),
             GoRoute(path: 'debts', builder: (_, __) => const DebtsScreen(basePath: '/seller')),
-            GoRoute(path: 'debts/:id', builder: (_, s) => DebtDetailScreen(saleId: s.pathParameters['id']!)),
+            GoRoute(
+                path: 'debts/:id',
+                builder: (_, s) => CashGate(title: 'Dette', child: DebtDetailScreen(saleId: s.pathParameters['id']!))),
           ]),
           GoRoute(path: '/stock', builder: (_, __) => const StockHomeScreen(), routes: [
             GoRoute(
@@ -166,7 +174,12 @@ final routerProvider = Provider<GoRouter>((ref) {
 /// Prévient le routeur quand la session change (connexion, déconnexion, suspension).
 class _RouterRefresh extends ChangeNotifier {
   _RouterRefresh(Ref ref) {
-    ref.listen(currentProfileProvider, (_, __) => notifyListeners());
+    ref.listen(currentProfileProvider, (_, next) {
+      // Compte suspendu (employé parti) : déconnexion immédiate, même si la session était ouverte.
+      // Le serveur a déjà coupé la connexion et les règles refusent toute lecture et écriture.
+      if (next.valueOrNull?.active == false) ref.read(signOutProvider)();
+      notifyListeners();
+    });
   }
 }
 
