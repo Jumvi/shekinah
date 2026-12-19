@@ -162,12 +162,10 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
                     child: const Text('Pointer mon départ'),
                   ),
               ] else
-                InfoNote(
-                  text: me.hasPunchCode
-                      ? 'Pointez sur la tablette de la boutique avec votre code, ou liez votre téléphone dans « Mon profil ».'
-                      : 'Pour pointer, liez votre téléphone ou choisissez un code personnel dans « Mon profil ».',
-                  tone: me.hasPunchCode ? Tone.info : Tone.warning,
-                  onTap: () => context.push('$_home/profile'),
+                _HowToPunch(
+                  hasCode: me.hasPunchCode,
+                  canLinkHere: ref.watch(punchDeviceProvider).supportsPhonePunch,
+                  onProfile: () => context.push('$_home/profile'),
                 ),
             ]),
           ),
@@ -280,5 +278,53 @@ class _ScanScreenState extends State<_ScanScreen> {
         ),
       ),
     );
+  }
+}
+
+/// Pas de téléphone lié : comment pointer, étape par étape.
+///
+/// Un navigateur ne pointe pas : sa position n'est pas fiable et il n'a pas d'empreinte.
+class _HowToPunch extends StatelessWidget {
+  const _HowToPunch({required this.hasCode, required this.canLinkHere, required this.onProfile});
+
+  final bool hasCode;
+  final bool canLinkHere;
+  final VoidCallback onProfile;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const Text('Comment pointer', style: TextStyle(fontWeight: FontWeight.w700)),
+      const SizedBox(height: 6),
+      Text(hasCode
+          ? '1. Sur la tablette de la boutique : touchez votre nom, puis tapez votre code à 4 chiffres. '
+              'La tablette prend votre photo.'
+          : '1. Sur la tablette de la boutique, avec un code à 4 chiffres : choisissez-le d’abord dans « Mon profil ».'),
+      const SizedBox(height: 4),
+      Text(canLinkHere
+          ? '2. Ou avec ce téléphone : liez-le dans « Mon profil », puis pointez ici avec votre empreinte.'
+          : '2. Ou avec votre téléphone Android : installez l’application, liez le téléphone dans « Mon profil », '
+              'puis pointez avec votre empreinte.'),
+      if (!canLinkHere) ...[
+        const SizedBox(height: 8),
+        const InfoNote(
+            text: 'On ne pointe pas depuis un navigateur ou un ordinateur : sa position n’est pas fiable.',
+            tone: Tone.info),
+      ],
+      const SizedBox(height: 4),
+      const Text(
+          'Pas encore de tablette dans la boutique ? Le propriétaire l’enregistre sur la tablette elle-même : '
+          'Présences › Horaires et emplacements › « Enregistrer cet appareil comme tablette ».',
+          style: TextStyle(color: AppColors.muted, fontSize: 12)),
+      const SizedBox(height: 8),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: OutlinedButton.icon(
+          onPressed: onProfile,
+          icon: const Icon(Icons.person_outline),
+          label: Text(hasCode ? 'Mon profil' : 'Choisir mon code'),
+        ),
+      ),
+    ]);
   }
 }

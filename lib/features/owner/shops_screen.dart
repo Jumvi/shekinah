@@ -7,6 +7,7 @@ import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
 import '../../core/drc_places.dart';
+import '../attendance/attendance_settings_screen.dart';
 import 'place_fields.dart';
 import 'shop_location_screen.dart';
 
@@ -16,6 +17,9 @@ class ShopsScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Les horaires sont écrits dans settings/attendance : le propriétaire seul (firestore.rules).
+    final owner = ref.watch(meProvider).isOwner;
+    final settings = ref.watch(attendanceSettingsProvider).valueOrNull ?? const AttendanceSettings();
     return Scaffold(
       appBar: appBar('Boutiques', actions: [
         Padding(
@@ -27,7 +31,10 @@ class ShopsScreen extends ConsumerWidget {
               if (id == null || !context.mounted) return;
               // Une nouvelle boutique se place tout de suite sur la carte.
               final shop = (ref.read(shopsProvider).valueOrNull ?? const <Shop>[]).where((s) => s.id == id).firstOrNull;
-              if (shop != null) await openShopLocation(context, shop);
+              if (shop == null) return;
+              await openShopLocation(context, shop);
+              // Puis l'heure d'ouverture et de fermeture, préremplie avec l'horaire général.
+              if (owner && context.mounted) await editShopSchedule(context, ref, shop);
             },
             icon: const Icon(Icons.add_business_outlined),
             label: const Text('Ajouter'),
@@ -51,9 +58,17 @@ class ShopsScreen extends ConsumerWidget {
                       [
                         s.address.isEmpty ? 'Adresse non renseignée' : s.address,
                         s.hasLocation ? 'sur la carte' : 'pas encore placée sur la carte',
-                      ].join(' · '),
+                      ].join(' · ') +
+                          '\n${shopHoursText(settings.scheduleFor(s.id))}',
                     ),
+                    isThreeLine: true,
                     trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      if (owner)
+                        IconButton(
+                          tooltip: 'Horaires et caisse',
+                          icon: const Icon(Icons.schedule, color: AppColors.navy),
+                          onPressed: () => editShopSchedule(context, ref, s),
+                        ),
                       IconButton(
                         tooltip: 'Adresse et emplacement',
                         icon: Icon(Icons.map_outlined, color: s.hasLocation ? AppColors.navy : AppColors.warning),
@@ -67,8 +82,9 @@ class ShopsScreen extends ConsumerWidget {
               ]),
             ),
           const InfoNote(
-            text: 'Touchez l’icône de carte pour saisir l’adresse et placer la boutique : le pointage n’est '
-                'accepté que dans le rayon autour de ce point. L’horaire et la tablette se règlent dans Présences.',
+            text: 'Carte : adresse et emplacement ; le pointage n’est accepté que dans le rayon autour de ce point. '
+                'Horloge : heure d’ouverture et de fermeture de la boutique, et heures où la caisse peut être ouverte. '
+                'La tablette de pointage se règle dans Présences.',
           ),
         ]),
       ),

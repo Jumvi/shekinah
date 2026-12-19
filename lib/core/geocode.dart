@@ -1,8 +1,12 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import 'drc_places.dart';
+
+/// OpenStreetMap demande qu'une application se nomme ; un navigateur refuse cet en-tête et envoie le sien.
+const _headers = kIsWeb ? <String, String>{} : {'User-Agent': 'gestion-boutiques/1.0'};
 
 /// Point trouvé pour une adresse.
 typedef GeoPoint = ({double lat, double lng, String label});
@@ -21,7 +25,7 @@ Future<GeoPoint?> findAddress(String query) async {
   });
   try {
     final res = await http
-        .get(uri, headers: const {'User-Agent': 'gestion-boutiques/1.0'})
+        .get(uri, headers: _headers)
         .timeout(const Duration(seconds: 15));
     if (res.statusCode != 200) return null;
     final list = jsonDecode(res.body) as List;
@@ -37,25 +41,39 @@ Future<GeoPoint?> findAddress(String query) async {
 }
 
 /// Adresse d'un point (Nominatim /reverse), rapprochée des listes de la RDC.
+///
+/// Au plus près d'abord (la rue) ; si la commune ou le quartier manquent, deux recherches plus larges
+/// (quartier, puis cité) les complètent, à une seconde d'intervalle comme le demande OpenStreetMap.
+/// Une position hors de la RDC est rendue telle quelle (voir [AddressGuess.inDrc]) pour être signalée.
 /// Rend null sans connexion ou si rien n'est trouvé.
 Future<AddressGuess?> reverseAddress(double lat, double lng) async {
+  AddressGuess? guess;
+  for (final zoom in const [18, 16, 14]) {
+    if (guess != null) {
+      if (!guess.inDrc || (guess.commune.isNotEmpty && guess.quartier.isNotEmpty)) break;
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+    }
+    final found = await _reverse(lat, lng, zoom);
+    guess = guess == null ? found : guess.merge(found);
+  }
+  return guess == null || (guess.isEmpty && guess.inDrc) ? null : guess;
+}
+
+Future<AddressGuess?> _reverse(double lat, double lng, int zoom) async {
   final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
     'lat': '$lat',
     'lon': '$lng',
     'format': 'jsonv2',
     'addressdetails': '1',
-    'zoom': '18',
+    'zoom': '$zoom',
     'accept-language': 'fr',
   });
   try {
-    final res = await http
-        .get(uri, headers: const {'User-Agent': 'gestion-boutiques/1.0'})
-        .timeout(const Duration(seconds: 15));
+    final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
     if (res.statusCode != 200) return null;
-    final body = jsonDecode(res.body);
+    final body = jsonDecode(utf8.decode(res.bodyBytes));
     if (body is! Map<String, dynamic> || body['error'] != null) return null;
-    final guess = AddressGuess.fromNominatim(body);
-    return guess.isEmpty ? null : guess;
+    return AddressGuess.fromNominatim(body);
   } catch (_) {
     return null;
   }

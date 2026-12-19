@@ -54,6 +54,47 @@ void main() {
         ('Kinshasa', 'Kinshasa', 'Gombe', 'Révolution', 'Colonel Ebeya', '34'));
   });
 
+  test('autres réponses réelles : Lubumbashi, Selembao, Pende, Lemba', () {
+    AddressGuess g(Map<String, dynamic> a) => AddressGuess.fromNominatim({'address': a});
+    final lshi = g({
+      'road': 'Avenue Mama Yemo', 'residential': 'avenue kapanga', 'suburb': 'Ujamara', 'city_district': 'Kiwele',
+      'city': 'Lubumbashi', 'county': 'Ville de Lubumbashi', 'state': 'Haut-Katanga', 'country_code': 'cd',
+    });
+    expect((lshi.province, lshi.city, lshi.commune, lshi.quartier, lshi.avenue),
+        ('Haut-Katanga', 'Lubumbashi', 'Lubumbashi', 'Ujamara', 'Mama Yemo'));
+    final selembao = g({'road': 'Rue Kinsiona', 'suburb': 'Selembao', 'municipality': 'Selembao', 'state': 'Kinshasa'});
+    expect((selembao.city, selembao.commune, selembao.quartier), ('Kinshasa', 'Selembao', ''));
+    final pende = g({'road': 'Avenue Kabambare', 'city': 'Pende', 'municipality': 'Kinshasa', 'state': 'Kinshasa'});
+    expect((pende.commune, pende.quartier, pende.avenue), ('Kinshasa', 'Pende', 'Kabambare'));
+    final lemba = g({
+      'road': 'Boulevard Salongo', 'residential': 'Cité Salongo-Sud', 'quarter': 'Livulu', 'city': 'Livulu',
+      'municipality': 'Lemba', 'state': 'Kinshasa',
+    });
+    expect((lemba.commune, lemba.quartier), ('Lemba', 'Livulu'));
+  });
+
+  test('province par son code ISO ; position hors de la RDC signalée, rien repris', () {
+    final iso = AddressGuess.fromNominatim({
+      'address': {'road': 'Avenue Mitwaba', 'city': 'Kolwezi', 'ISO3166-2-lvl4': 'CD-LU', 'country_code': 'cd'},
+    });
+    expect((iso.province, iso.city, iso.missing.join(', ')), ('Lualaba', 'Kolwezi', 'commune, quartier, numéro'));
+    final zambia = AddressGuess.fromNominatim({
+      'display_name': 'Kitwe, Copperbelt, Zambie',
+      'address': {'road': 'Freedom Avenue', 'city': 'Kitwe', 'state': 'Copperbelt', 'country_code': 'zm'},
+    });
+    expect((zambia.inDrc, zambia.country, zambia.avenue, zambia.label), (false, 'zm', '', 'Kitwe, Copperbelt, Zambie'));
+  });
+
+  test('une recherche moins précise complète sans écraser', () {
+    const fine = AddressGuess(province: 'Lualaba', city: 'Kolwezi', avenue: 'Lusanga', country: 'cd');
+    const wide = AddressGuess(province: 'Lualaba', city: 'Kolwezi', commune: 'Dilala', quartier: 'Mutoshi', avenue: 'Autre', country: 'cd');
+    final m = fine.merge(wide);
+    expect((m.commune, m.quartier, m.avenue), ('Dilala', 'Mutoshi', 'Lusanga'));
+    // Une autre ville plus loin ne donne pas sa commune.
+    expect(fine.merge(const AddressGuess(province: 'Lualaba', city: 'Likasi', commune: 'Panda', country: 'cd')).commune, '');
+    expect(fine.merge(const AddressGuess(commune: 'X', country: 'zm')).commune, '');
+  });
+
   test('adresse d’un point en territoire, province absente de la réponse', () {
     final g = AddressGuess.fromNominatim({
       'address': {'village': 'Kasaji', 'county': 'Territoire de Dilolo', 'state': 'Lualaba'},

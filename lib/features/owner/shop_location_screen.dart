@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +13,7 @@ import '../../core/geocode.dart';
 import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
+import '../../data/punch_device.dart';
 import '../../models/models.dart';
 import 'place_fields.dart';
 
@@ -59,8 +63,20 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
   String? message;
   Tone tone = Tone.info;
 
+  /// Mesure en cours : la terminer garde la meilleure position reçue.
+  Completer<void>? _measuring;
+
+  /// Point touché sur la carte pendant la mesure : il l'emporte sur le GPS.
+  bool _manual = false;
+
+  void _stopMeasuring() {
+    final m = _measuring;
+    if (m != null && !m.isCompleted) m.complete();
+  }
+
   @override
   void dispose() {
+    _stopMeasuring();
     for (final c in [_quartier, _avenue, _numero, _radius]) {
       c.dispose();
     }
@@ -77,28 +93,58 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
       point = p;
       accuracy = gps;
     });
-    if (move) _map.move(p, 17);
+    // Une position imprécise se voit mieux de plus haut, avec son cercle d'imprécision.
+    if (move) _map.move(p, gps == null ? 17 : _zoomFor(gps));
     _fillFromPoint(p);
   }
 
-  /// Adresse du point : remplit les champs vides, ou tous si [overwrite].
+  /// Adresse du point : remplit les champs vides ; « Remplacer par l'adresse trouvée » écrase les autres.
   Future<void> _fillFromPoint(LatLng p) async {
     final ticket = ++_lookup;
+    final gps = accuracy;
     setState(() => reversing = true);
     final g = await reverseAddress(p.latitude, p.longitude);
     if (!mounted || ticket != _lookup) return;
     setState(() {
       reversing = false;
-      guess = g;
+      guess = g != null && g.inDrc ? g : null;
     });
+    final precision = gps == null ? '' : ' (position à ${gps.round()} m près)';
+    const advice = 'Sur un ordinateur, la position vient souvent de la connexion internet et peut être très loin : '
+        'faites-le avec le téléphone, dans la boutique, ou touchez la carte à l’emplacement exact.';
     if (g == null) {
-      return _say('Point placé. Adresse introuvable pour ce point (ou pas de connexion) : complétez les champs.', Tone.warning);
+      return _say('Point placé$precision. La carte ne connaît pas d’adresse ici (ou pas de connexion) : complétez les champs.',
+          Tone.warning);
+    }
+    if (!g.inDrc) {
+      return _say(
+          'La position mesurée est hors de la RDC : ${g.label.isEmpty ? g.country.toUpperCase() : g.label}$precision. '
+          'Rien n’a été rempli. $advice',
+          Tone.danger);
     }
     final filled = _apply(g, overwrite: false);
-    _say(filled.isEmpty
-        ? 'Point placé. Les champs étaient déjà remplis ; « Remplacer par l’adresse trouvée » les écrase.'
-        : 'Point placé. Rempli d’après la carte : ${filled.join(', ')}. Vérifiez avant d’enregistrer.');
+    final todo = _missing();
+    _say(
+      [
+        'Point placé$precision.',
+        if (g.label.isNotEmpty) 'Trouvé sur la carte : ${g.label}.',
+        filled.isEmpty ? 'Aucun champ vide à remplir (« Remplacer par l’adresse trouvée » écrase).' : 'Rempli : ${filled.join(', ')}.',
+        if (todo.isNotEmpty) 'À compléter vous-même (la carte ne les connaît pas ici) : ${todo.join(', ')}.',
+        if (gps != null && gps > 100) 'Attention, position imprécise. $advice',
+      ].join(' '),
+      gps != null && gps > 100 ? Tone.danger : (todo.isEmpty ? Tone.success : Tone.warning),
+    );
   }
+
+  /// Champs d'adresse encore vides.
+  List<String> _missing() => [
+        if (place.province.isEmpty) 'province',
+        if (place.city.isEmpty && place.territoire.isEmpty) 'ville ou territoire',
+        if (place.commune.isEmpty) place.city.isEmpty && place.territoire.isNotEmpty ? 'cité ou secteur' : 'commune',
+        if (_quartier.text.trim().isEmpty) 'quartier',
+        if (_avenue.text.trim().isEmpty) 'avenue',
+        if (_numero.text.trim().isEmpty) 'numéro',
+      ];
 
   /// Rend les noms des champs remplis.
   List<String> _apply(AddressGuess g, {required bool overwrite}) {
@@ -160,16 +206,79 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
     _say('Zone trouvée : ${found.label}. Touchez la carte pour placer le point exactement sur la boutique.');
   }
 
+  static double _zoomFor(double gps) => gps <= 100 ? 17 : (gps <= 1000 ? 15 : 12);
+
+  /// La position s'affine pendant quelques secondes : le point et son cercle suivent sur la carte.
+  /// On s'arrête à 20 m près, après 8 s sans mieux, après 30 s, ou sur « Garder ce point ».
   Future<void> _locate() async {
+    final device = ref.read(punchDeviceProvider);
     setState(() => locating = true);
-    final p = await ref.read(punchDeviceProvider).position(timeout: const Duration(seconds: 25));
+    _say('Autorisation de la position…');
+    final issue = await device.locationAccess();
+    if (!mounted) return;
+    if (issue != null) {
+      setState(() => locating = false);
+      return _say(_issueText(issue), Tone.danger);
+    }
+    _say('Mesure de la position… Restez immobile, de préférence dehors ou près d’une fenêtre.');
+
+    _manual = false;
+    final done = _measuring = Completer<void>();
+    void finish() {
+      if (!done.isCompleted) done.complete();
+    }
+
+    PunchPosition? best;
+    var idle = Timer(const Duration(seconds: 15), finish); // première position : un peu plus de temps
+    final limit = Timer(const Duration(seconds: 30), finish);
+    final sub = device.watchPosition().listen((p) {
+      if (!mounted || done.isCompleted || (best != null && p.accuracy >= best!.accuracy)) return;
+      best = p;
+      final at = LatLng(p.lat, p.lng);
+      setState(() {
+        point = at;
+        accuracy = p.accuracy;
+      });
+      _map.move(at, _zoomFor(p.accuracy));
+      _say('Mesure en cours : position à ${p.accuracy.round()} m près… '
+          'Touchez « Garder ce point » quand le cercle est sur la boutique.');
+      if (p.accuracy <= 20) return finish();
+      idle.cancel();
+      idle = Timer(const Duration(seconds: 8), finish);
+    }, onError: (Object _) => finish(), onDone: finish);
+    await done.future;
+    idle.cancel();
+    limit.cancel();
+    unawaited(sub.cancel());
+    if (!mounted) return;
+    _measuring = null;
+    if (_manual) return setState(() => locating = false);
+
+    // Pas de réponse du GPS : position approximative (réseau), signalée comme telle.
+    best ??= await device.roughPosition();
     if (!mounted) return;
     setState(() => locating = false);
-    if (p == null) {
-      return _say('Position introuvable. Activez la localisation et autorisez l’application.', Tone.warning);
+    final found = best;
+    if (found == null) {
+      return _say(
+          'Aucune position reçue. Vérifiez que la localisation est activée, sortez ou approchez-vous d’une fenêtre, '
+          'puis réessayez. Vous pouvez aussi toucher la carte sur la boutique.',
+          Tone.warning);
     }
-    _place(LatLng(p.lat, p.lng), gps: p.accuracy);
+    _place(LatLng(found.lat, found.lng), gps: found.accuracy);
   }
+
+  String _issueText(LocationIssue issue) => switch (issue) {
+        LocationIssue.serviceOff =>
+          'La localisation de l’appareil est éteinte. Activez-la (« Position » dans les réglages rapides), puis réessayez.',
+        LocationIssue.denied => 'Vous avez refusé l’accès à la position. Touchez de nouveau « Je suis sur place » '
+            'et choisissez « Autoriser ».',
+        LocationIssue.blocked => kIsWeb
+            ? 'La position est bloquée pour ce site. Touchez le cadenas (ou ⓘ) à gauche de l’adresse du site, '
+                'mettez « Position » sur « Autoriser », rechargez la page, puis réessayez.'
+            : 'La position est bloquée pour l’application. Ouvrez Réglages › Applications › La Shekinah GFS › '
+                'Autorisations › Position › « Autoriser », puis réessayez.',
+      };
 
   Future<void> _save() async {
     final radius = int.tryParse(_radius.text.trim());
@@ -231,29 +340,44 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
   @override
   Widget build(BuildContext context) {
     final radius = (int.tryParse(_radius.text.trim()) ?? widget.shop.radius).toDouble();
+    // Après une recherche sur la carte, ce qui reste vide est signalé.
+    final flag = guess != null;
     Widget field(TextEditingController c, String label, {TextInputType? type}) => TextField(
           controller: c,
           keyboardType: type,
           textCapitalization: TextCapitalization.words,
-          decoration: InputDecoration(labelText: label),
+          decoration: InputDecoration(
+            labelText: label,
+            helperText: flag && c.text.trim().isEmpty ? 'À compléter' : null,
+            helperStyle: const TextStyle(color: AppColors.warning, fontWeight: FontWeight.w600),
+          ),
+          onChanged: (_) => setState(() {}),
         );
 
     return Scaffold(
       appBar: appBar('Adresse et emplacement', subtitle: widget.shop.name),
       body: PageBody(maxWidth: 760, children: [
         const SectionTitle('Adresse'),
-        PlaceFields(value: place, revision: revision, onChanged: (v) => setState(() => place = v)),
+        PlaceFields(
+            value: place, revision: revision, flagEmpty: flag, onChanged: (v) => setState(() => place = v)),
         AdaptiveGrid(minItemWidth: 220, maxColumns: 3, children: [
           field(_quartier, 'Quartier'),
           field(_avenue, 'Avenue'),
           field(_numero, 'Numéro', type: TextInputType.text),
         ]),
         Wrap(spacing: 12, runSpacing: 12, children: [
-          FilledButton.icon(
-            onPressed: locating ? null : _locate,
-            icon: const Icon(Icons.my_location),
-            label: Text(locating ? 'Mesure de la position…' : 'Je suis sur place : ma position'),
-          ),
+          if (locating && point != null && _measuring != null)
+            FilledButton.icon(
+              onPressed: _stopMeasuring,
+              icon: const Icon(Icons.check),
+              label: Text('Garder ce point${accuracy == null ? '' : ' (${accuracy!.round()} m près)'}'),
+            )
+          else
+            FilledButton.icon(
+              onPressed: locating ? null : _locate,
+              icon: const Icon(Icons.my_location),
+              label: Text(locating ? 'Mesure de la position…' : 'Je suis sur place : ma position'),
+            ),
           OutlinedButton.icon(
             onPressed: searching ? null : _search,
             icon: const Icon(Icons.travel_explore),
@@ -284,7 +408,13 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
               options: MapOptions(
                 initialCenter: point ?? _fallback,
                 initialZoom: point == null ? 13 : 17,
-                onTap: (_, p) => _place(p, move: false),
+                onTap: (_, p) {
+                  if (_measuring != null) {
+                    _manual = true;
+                    _stopMeasuring();
+                  }
+                  _place(p, move: false);
+                },
               ),
               children: [
                 TileLayer(
@@ -293,6 +423,16 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
                 ),
                 if (point != null) ...[
                   CircleLayer(circles: [
+                    // Imprécision du GPS : la boutique est quelque part dans ce cercle.
+                    if (accuracy != null && accuracy! > radius)
+                      CircleMarker(
+                        point: point!,
+                        radius: accuracy!,
+                        useRadiusInMeter: true,
+                        color: AppColors.warning.withValues(alpha: 0.12),
+                        borderColor: AppColors.warning,
+                        borderStrokeWidth: 1,
+                      ),
                     CircleMarker(
                       point: point!,
                       radius: radius,

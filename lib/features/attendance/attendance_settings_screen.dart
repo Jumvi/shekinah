@@ -12,6 +12,31 @@ import '../owner/shop_location_screen.dart';
 
 const _weekdays = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
 
+/// Horaires d'une boutique (ouverture, fermeture et caisse), réglés par le propriétaire.
+/// Rend vrai s'ils ont été enregistrés.
+Future<bool> editShopSchedule(BuildContext context, WidgetRef ref, Shop shop) async {
+  final repository = ref.read(repositoryProvider);
+  // Déjà chargés par l'écran qui appelle ; sinon on les attend.
+  final AttendanceSettings s =
+      ref.read(attendanceSettingsProvider).valueOrNull ?? await ref.read(attendanceSettingsProvider.future);
+  if (!context.mounted) return false;
+  final r = await editSchedule(context, s.scheduleFor(shop.id), title: 'Horaires de ${shop.name}');
+  if (r == null || !context.mounted) return false;
+  return runAction(
+    context,
+    () => repository.saveAttendanceSettings(AttendanceSettings(
+      startDay: s.startDay ?? shopDay(DateTime.now()),
+      general: s.general,
+      shops: {...s.shops, shop.id: r},
+      closedDays: s.closedDays,
+    )),
+    success: 'Horaires de ${shop.name} enregistrés.',
+  );
+}
+
+/// « 08:00 – 17:00 · caisse 08:00 – 17:00 »
+String shopHoursText(WorkSchedule s) => 'Ouverte ${s.open} – ${s.close} · caisse ${s.cashOpen} – ${s.cashClose}';
+
 String _scheduleText(WorkSchedule s) =>
     '${s.open} – ${s.close} · ${s.days.map((d) => _weekdays[d - 1]).join(' ')} · tolérance ${s.tolerance} min'
     ' · caisse ${s.cashOpen} – ${s.cashClose}';
@@ -75,11 +100,23 @@ class AttendanceSettingsScreen extends ConsumerWidget {
                     style: const TextStyle(color: AppColors.muted)),
               const SectionTitle('Horaire général'),
               AppCard(
-                onTap: () async {
-                  final r = await _editSchedule(context, s.general);
-                  if (r != null) await save(general: r);
-                },
-                child: ValueRow(_scheduleText(s.general), s.startDay == null ? 'Enregistrer' : 'Modifier'),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Text(_scheduleText(s.general)),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.icon(
+                      onPressed: () async {
+                        final r = await editSchedule(context, s.general, title: 'Horaire général');
+                        if (r != null) await save(general: r);
+                      },
+                      icon: const Icon(Icons.schedule),
+                      label: Text(s.startDay == null
+                          ? 'Définir les heures d’ouverture et de fermeture'
+                          : 'Modifier les heures d’ouverture et de fermeture'),
+                    ),
+                  ),
+                ]),
               ),
               SectionTitle('Jours fermés', trailing: TextButton(onPressed: addClosedDay, child: const Text('Ajouter'))),
               if (s.closedDays.isEmpty)
@@ -111,7 +148,7 @@ class AttendanceSettingsScreen extends ConsumerWidget {
                     const Divider(),
                     ListTile(
                       leading: const Icon(Icons.schedule, color: AppColors.navy),
-                      title: const Text('Horaire'),
+                      title: const Text('Heures d’ouverture et de fermeture'),
                       subtitle: Text(s.shops[shop.id] == null ? 'Horaire général' : _scheduleText(s.shops[shop.id]!)),
                       trailing: s.shops[shop.id] == null
                           ? const Icon(Icons.chevron_right)
@@ -121,7 +158,7 @@ class AttendanceSettingsScreen extends ConsumerWidget {
                               onPressed: () => save(own: {...s.shops}..remove(shop.id)),
                             ),
                       onTap: () async {
-                        final r = await _editSchedule(context, s.scheduleFor(shop.id));
+                        final r = await editSchedule(context, s.scheduleFor(shop.id), title: 'Horaires de ${shop.name}');
                         if (r != null) await save(own: {...s.shops, shop.id: r});
                       },
                     ),
@@ -213,7 +250,7 @@ class AttendanceSettingsScreen extends ConsumerWidget {
   }
 }
 
-Future<WorkSchedule?> _editSchedule(BuildContext context, WorkSchedule s) {
+Future<WorkSchedule?> editSchedule(BuildContext context, WorkSchedule s, {String title = 'Horaire'}) {
   var open = s.open, close = s.close, cashOpen = s.cashOpen, cashClose = s.cashClose;
   final days = {...s.days};
   final tolerance = TextEditingController(text: '${s.tolerance}');
@@ -239,27 +276,29 @@ Future<WorkSchedule?> _editSchedule(BuildContext context, WorkSchedule s) {
           minutes >= 0 &&
           minutes <= 120;
       return AlertDialog(
-        title: const Text('Horaire'),
+        title: Text(title),
         scrollable: true,
         content: SizedBox(
           width: 380,
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            ValueRow('Ouverture', open, onTap: () async {
+            const Text('Touchez une heure pour la changer.', style: TextStyle(color: AppColors.muted, fontSize: 12)),
+            const Text('Boutique', style: TextStyle(color: AppColors.muted, fontSize: 12, fontWeight: FontWeight.w600)),
+            _TimeRow('Ouverture', open, () async {
               final t = await pick(open);
               if (ctx.mounted) setState(() => open = t);
             }),
-            ValueRow('Fermeture', close, onTap: () async {
+            _TimeRow('Fermeture', close, () async {
               final t = await pick(close);
               if (ctx.mounted) setState(() => close = t);
             }),
             const SizedBox(height: 8),
             const Text('Caisse : ouverture permise seulement entre ces heures',
                 style: TextStyle(color: AppColors.muted, fontSize: 12, fontWeight: FontWeight.w600)),
-            ValueRow('Ouverture de la caisse dès', cashOpen, onTap: () async {
+            _TimeRow('Ouverture de la caisse dès', cashOpen, () async {
               final t = await pick(cashOpen);
               if (ctx.mounted) setState(() => cashOpen = t);
             }),
-            ValueRow('Ouverture de la caisse jusqu’à', cashClose, onTap: () async {
+            _TimeRow('Ouverture de la caisse jusqu’à', cashClose, () async {
               final t = await pick(cashClose);
               if (ctx.mounted) setState(() => cashClose = t);
             }),
@@ -305,4 +344,27 @@ Future<WorkSchedule?> _editSchedule(BuildContext context, WorkSchedule s) {
       );
     }),
   );
+}
+
+/// Une heure de l'horaire : un bouton qui ouvre l'horloge.
+class _TimeRow extends StatelessWidget {
+  const _TimeRow(this.label, this.value, this.onTap);
+
+  final String label;
+  final String value;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(children: [
+          Expanded(child: Text(label)),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(minimumSize: const Size(100, 40)),
+            onPressed: onTap,
+            icon: const Icon(Icons.access_time, size: 18),
+            label: Text(value, style: const TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ]),
+      );
 }

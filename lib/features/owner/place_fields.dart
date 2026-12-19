@@ -7,12 +7,21 @@ import '../../core/drc_places.dart';
 typedef Place = ({String province, String city, String territoire, String commune});
 
 const _other = '\u0000autre';
+const _todoStyle = TextStyle(color: AppColors.warning, fontWeight: FontWeight.w600);
 
 /// Choix en cascade dans les listes de la RDC : province ▸ ville ou territoire ▸ commune.
 /// « Autre… » permet de saisir un nom absent des listes.
 class PlaceFields extends StatefulWidget {
   const PlaceFields(
-      {super.key, required this.value, required this.onChanged, this.withCommune = true, this.revision = 0});
+      {super.key,
+      required this.value,
+      required this.onChanged,
+      this.withCommune = true,
+      this.revision = 0,
+      this.flagEmpty = false});
+
+  /// Signale « À compléter » sous les champs vides (après une recherche sur la carte).
+  final bool flagEmpty;
 
   final Place value;
 
@@ -51,7 +60,11 @@ class _PlaceFieldsState extends State<PlaceFields> {
       key: ValueKey('$label|$current|${items.length}'),
       initialValue: known ? current : null,
       isExpanded: true,
-      decoration: InputDecoration(labelText: label, helperText: helper),
+      decoration: InputDecoration(
+        labelText: label,
+        helperText: helper ?? (widget.flagEmpty && !known ? 'À compléter' : null),
+        helperStyle: _todoStyle,
+      ),
       items: [
         for (final (key, text) in items) DropdownMenuItem(value: key, child: Text(text, overflow: TextOverflow.ellipsis)),
         const DropdownMenuItem(value: _other, child: Text('Autre…', style: TextStyle(color: AppColors.muted))),
@@ -69,6 +82,8 @@ class _PlaceFieldsState extends State<PlaceFields> {
         textCapitalization: TextCapitalization.words,
         decoration: InputDecoration(
           labelText: label,
+          helperText: widget.flagEmpty && value.isEmpty ? 'À compléter' : null,
+          helperStyle: _todoStyle,
           suffixIcon: IconButton(tooltip: 'Revenir à la liste', icon: const Icon(Icons.list), onPressed: backToList),
         ),
         onChanged: (t) => onChanged(t.trim()),

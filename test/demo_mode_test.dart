@@ -10,6 +10,7 @@ import 'package:gestion_boutiques/core/widgets.dart';
 import 'package:gestion_boutiques/data/demo_repository.dart';
 import 'package:gestion_boutiques/data/providers.dart';
 import 'package:gestion_boutiques/core/attendance.dart';
+import 'package:gestion_boutiques/features/owner/shop_location_screen.dart';
 import 'package:gestion_boutiques/features/seller/cash_gate.dart';
 import 'package:gestion_boutiques/features/seller/pos_screens.dart';
 import 'package:gestion_boutiques/main.dart';
@@ -383,6 +384,71 @@ void main() {
     expect(find.text('Dilala'), findsOneWidget);
     expect(find.text('Je suis sur place : ma position'), findsOneWidget);
     tester.takeException(); // tuiles de la carte : pas de réseau dans les tests
+  });
+
+  testWidgets('horaires dans Boutiques, et après la création d’une boutique', (tester) async {
+    tester.view.physicalSize = const Size(1400, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const AppRoot(startInDemo: true, child: GestionBoutiquesApp()));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(tester.element(find.byType(GestionBoutiquesApp)));
+    final demo = container.read(repositoryProvider) as DemoRepository;
+    container.read(routerProvider).go('/owner/shops');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Ouverte 08:00 – 17:00 · caisse 08:00 – 17:00'), findsNWidgets(3));
+
+    // L'horloge ouvre les horaires de la boutique ; enregistrer les rend propres à celle-ci.
+    await tester.tap(find.byTooltip('Horaires et caisse').first); // Kananga
+    await tester.pumpAndSettle();
+    expect(find.text('Horaires de Kananga'), findsOneWidget);
+    expect(find.text('Ouverture de la caisse dès'), findsOneWidget);
+    final toleranceField = find.widgetWithText(TextField, 'Tolérance avant retard');
+    await tester.ensureVisible(toleranceField);
+    await tester.pumpAndSettle();
+    await tester.enterText(toleranceField, '5');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, 'Enregistrer'));
+    await tester.pumpAndSettle();
+    final saved = (await tester.runAsync(() => demo.attendanceSettings().first))!;
+    expect(saved.shops['kananga']?.tolerance, 5);
+    expect(saved.shops.containsKey('kolwezi-centre'), isFalse);
+
+    // Nouvelle boutique : nom, puis emplacement, puis horaires.
+    await tester.tap(find.text('Ajouter'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextFormField, 'Nom de la boutique'), 'Likasi');
+    await tester.tap(find.widgetWithText(TextButton, 'Enregistrer'));
+    await tester.pumpAndSettle();
+    expect(find.text('Adresse et emplacement'), findsWidgets);
+    // Quitter l'emplacement sans l'enregistrer.
+    Navigator.of(tester.element(find.byType(ShopLocationScreen))).pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Horaires de Likasi'), findsOneWidget);
+    // Débordements dus à la police des tests, tuiles de la carte sans réseau.
+    while (tester.takeException() != null) {}
+  });
+
+  testWidgets('« Je suis sur place » place le point avec sa précision', (tester) async {
+    tester.view.physicalSize = const Size(1400, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const AppRoot(startInDemo: true, child: GestionBoutiquesApp()));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(tester.element(find.byType(GestionBoutiquesApp)));
+    container.read(routerProvider).go('/owner/shops');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Adresse et emplacement').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Je suis sur place : ma position'));
+    // Recherche de l'adresse : pas de réseau dans les tests, elle répond vite par un échec.
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    // Le point est placé avec sa précision ; sans réseau dans les tests, l'adresse reste à saisir.
+    expect(find.textContaining('Point placé (position à 8 m près)'), findsOneWidget);
+    expect(find.text('Je suis sur place : ma position'), findsOneWidget); // mesure terminée
+    while (tester.takeException() != null) {}
   });
 
   testWidgets('tous les rôles s’affichent', (tester) async {

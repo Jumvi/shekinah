@@ -11,6 +11,18 @@ import '../models/models.dart';
 /// Tablette enregistrée par le propriétaire : sa clé signe les QR et les pointages.
 typedef TabletRegistration = ({String tabletId, String secret, String shopId});
 
+/// Pourquoi la position n'est pas disponible.
+enum LocationIssue {
+  /// Localisation de l'appareil éteinte.
+  serviceOff,
+
+  /// Refusée cette fois-ci : on peut redemander.
+  denied,
+
+  /// Refusée pour de bon : à rétablir dans les réglages du navigateur ou du téléphone.
+  blocked,
+}
+
 /// Ce que l'appareil fournit pour pointer. Les clés restent dans son coffre sécurisé.
 class PunchDevice {
   static const _storage = FlutterSecureStorage();
@@ -44,6 +56,37 @@ class PunchDevice {
       return await LocalAuthentication().authenticate(localizedReason: reason, biometricOnly: true);
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Accès à la position, demandé si besoin ; null s'il est permis.
+  Future<LocationIssue?> locationAccess() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return LocationIssue.serviceOff;
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
+      if (permission == LocationPermission.deniedForever) return LocationIssue.blocked;
+      if (permission == LocationPermission.denied) return LocationIssue.denied;
+      return null;
+    } catch (_) {
+      return LocationIssue.denied;
+    }
+  }
+
+  /// Positions successives, de plus en plus précises tant que le GPS s'affine.
+  Stream<PunchPosition> watchPosition() => Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.best),
+      ).map((p) => PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked));
+
+  /// Position approximative (réseau, wifi), quand le GPS ne répond pas.
+  Future<PunchPosition?> roughPosition() async {
+    try {
+      final p = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium, timeLimit: Duration(seconds: 15)),
+      );
+      return PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -128,4 +171,10 @@ class DemoPunchDevice extends PunchDevice {
   @override
   Future<PunchPosition?> position({Duration timeout = Duration.zero}) async =>
       const PunchPosition(lat: -10.7167, lng: 25.4667, accuracy: 8);
+  @override
+  Future<LocationIssue?> locationAccess() async => null;
+  @override
+  Stream<PunchPosition> watchPosition() => Stream.value(const PunchPosition(lat: -10.7167, lng: 25.4667, accuracy: 8));
+  @override
+  Future<PunchPosition?> roughPosition() => position();
 }

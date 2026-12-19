@@ -182,6 +182,15 @@ DrcProvince? provinceOfCity(String? city) {
   return null;
 }
 
+/// Codes ISO 3166-2 des provinces, renvoyés par OpenStreetMap (`ISO3166-2-lvl4` : « CD-LU »).
+const drcProvinceCodes = {
+  'KN': 'Kinshasa', 'BC': 'Kongo-Central', 'KG': 'Kwango', 'KL': 'Kwilu', 'MN': 'Mai-Ndombe', 'EQ': 'Équateur',
+  'SU': 'Sud-Ubangi', 'NU': 'Nord-Ubangi', 'MO': 'Mongala', 'TU': 'Tshuapa', 'TO': 'Tshopo', 'BU': 'Bas-Uele',
+  'HU': 'Haut-Uele', 'IT': 'Ituri', 'NK': 'Nord-Kivu', 'SK': 'Sud-Kivu', 'MA': 'Maniema', 'HK': 'Haut-Katanga',
+  'LU': 'Lualaba', 'HL': 'Haut-Lomami', 'TA': 'Tanganyika', 'LO': 'Lomami', 'KE': 'Kasaï-Oriental', 'SA': 'Sankuru',
+  'KC': 'Kasaï-Central', 'KS': 'Kasaï',
+};
+
 /// Adresse trouvée par OpenStreetMap à partir d'un point, rapprochée des listes ci-dessus.
 class AddressGuess {
   const AddressGuess({
@@ -192,6 +201,8 @@ class AddressGuess {
     this.quartier = '',
     this.avenue = '',
     this.numero = '',
+    this.country = '',
+    this.label = '',
   });
 
   final String province;
@@ -202,7 +213,42 @@ class AddressGuess {
   final String avenue;
   final String numero;
 
+  /// Code du pays (« cd » pour la RDC) : une position hors du pays est signalée, pas reprise.
+  final String country;
+
+  /// Adresse complète telle que la carte la décrit, pour la montrer.
+  final String label;
+
   bool get isEmpty => [province, city, territoire, commune, quartier, avenue, numero].every((s) => s.isEmpty);
+  bool get inDrc => country.isEmpty || country == 'cd';
+
+  /// Champs d'adresse que la carte n'a pas donnés.
+  List<String> get missing => [
+        if (province.isEmpty) 'province',
+        if (city.isEmpty && territoire.isEmpty) 'ville ou territoire',
+        if (commune.isEmpty) territoire.isNotEmpty && city.isEmpty ? 'cité ou secteur' : 'commune',
+        if (quartier.isEmpty) 'quartier',
+        if (avenue.isEmpty) 'avenue',
+        if (numero.isEmpty) 'numéro',
+      ];
+
+  /// Complète cette adresse avec [other] (recherche moins précise) : la première valeur trouvée l'emporte.
+  AddressGuess merge(AddressGuess? other) {
+    if (other == null || !other.inDrc) return this;
+    String pick(String a, String b) => a.isNotEmpty ? a : b;
+    final sameLocality = (city.isEmpty && territoire.isEmpty) || (city == other.city && territoire == other.territoire);
+    return AddressGuess(
+      province: pick(province, other.province),
+      city: city.isEmpty && territoire.isEmpty ? other.city : city,
+      territoire: city.isEmpty && territoire.isEmpty ? other.territoire : territoire,
+      commune: sameLocality ? pick(commune, other.commune) : commune,
+      quartier: sameLocality && other.quartier != commune ? pick(quartier, other.quartier) : quartier,
+      avenue: pick(avenue, other.avenue),
+      numero: pick(numero, other.numero),
+      country: pick(country, other.country),
+      label: pick(label, other.label),
+    );
+  }
 
   /// Réponse de Nominatim /reverse (format jsonv2, addressdetails=1).
   /// Les champs d'OpenStreetMap varient selon la ville : à Kinshasa, `city` peut être le quartier et
@@ -225,8 +271,16 @@ class AddressGuess {
       return null;
     }
 
+    final country = raw('country_code').toLowerCase();
+    final label = '${json['display_name'] ?? ''}'.trim();
+    if (country.isNotEmpty && country != 'cd') return AddressGuess(country: country, label: label);
+
     var province = provinceNamed(first(['state', 'province', 'region']));
-    // Province absente : celle de la ville trouvée.
+    // Sans nom de province : son code ISO (« CD-LU »), sinon la province de la ville trouvée.
+    final iso = raw('ISO3166-2-lvl4');
+    if (province == null && iso.toUpperCase().startsWith('CD-')) {
+      province = provinceNamed(drcProvinceCodes[iso.substring(3).toUpperCase()]);
+    }
     if (province == null) {
       for (final k in placeKeys) {
         province = provinceOfCity(raw(k));
@@ -240,23 +294,25 @@ class AddressGuess {
     final territoire = city != null || p == null ? '' : matchIn(p.territoires, placeKeys) ?? '';
     final communes = city == null ? const <String>[] : p!.cities[city]!;
     var commune = matchIn(communes, communeKeys) ?? '';
-    if (commune.isEmpty) {
-      final k = ['city_district', 'borough', 'suburb'].firstWhere((k) => raw(k).isNotEmpty, orElse: () => '');
+    if (commune.isEmpty && communes.isEmpty) {
+      // Ville sans liste de communes : le nom donné par la carte.
+      final k = ['city_district', 'borough'].firstWhere((k) => raw(k).isNotEmpty, orElse: () => '');
       if (k.isNotEmpty) {
         commune = raw(k);
         used.add(k);
       }
     }
-    // Quartier : champ prévu pour, sinon un nom de lieu resté sans emploi (« Révolution » à la Gombe).
-    var quartier = first(['neighbourhood', 'quarter', 'residential', 'hamlet']);
-    if (quartier.isEmpty) {
-      for (final k in ['suburb', 'city', 'town', 'village']) {
-        if (!used.contains(k) && raw(k).isNotEmpty && (city != null || territoire.isNotEmpty)) {
-          quartier = raw(k);
-          used.add(k);
-          break;
-        }
-      }
+    // Quartier : champ prévu pour, puis un nom de lieu resté sans emploi (« Révolution » à la Gombe, « Ujamara »
+    // à Lubumbashi), puis un lotissement qui n'est pas le nom d'une rue. Jamais le nom de la commune.
+    final street = RegExp(r'^(avenue|av\.?|rue|boulevard|blvd|route)\b', caseSensitive: false);
+    var quartier = '';
+    for (final k in ['neighbourhood', 'quarter', 'suburb', 'city_district', 'city', 'town', 'village', 'residential', 'hamlet']) {
+      final v = raw(k);
+      if (v.isEmpty || used.contains(k) || placeKey(v) == placeKey(commune)) continue;
+      if ({'city', 'town', 'village'}.contains(k) && city == null && territoire.isEmpty) continue;
+      if (matchName(p?.cities.keys ?? const [], v) != null || street.hasMatch(v)) continue;
+      quartier = v;
+      break;
     }
     final road = first(['road', 'pedestrian', 'street']);
     return AddressGuess(
@@ -267,6 +323,8 @@ class AddressGuess {
       quartier: quartier,
       avenue: road.replaceFirst(RegExp(r'^(avenue|av\.?)\s+', caseSensitive: false), ''),
       numero: raw('house_number'),
+      country: country,
+      label: label,
     );
   }
 }
