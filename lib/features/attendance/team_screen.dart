@@ -336,7 +336,15 @@ class _DayDialogState extends ConsumerState<_DayDialog> {
         : '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
   }
 
-  Future<void> _save() async {
+  Future<void> _save() => _send(status: status, checkIn: checkIn, checkOut: checkOut, reason: _reason.text.trim());
+
+  Future<void> _send({
+    required AttendanceStatus status,
+    required String? checkIn,
+    required String? checkOut,
+    required String reason,
+    String success = 'Correction enregistrée.',
+  }) async {
     setState(() => busy = true);
     final ok = await runAction(
       context,
@@ -346,12 +354,32 @@ class _DayDialogState extends ConsumerState<_DayDialog> {
             status: status,
             checkIn: checkIn,
             checkOut: checkOut,
-            reason: _reason.text.trim(),
+            reason: reason,
           ),
-      success: 'Correction enregistrée.',
+      success: success,
     );
     if (!mounted) return;
     ok ? Navigator.pop(context) : setState(() => busy = false);
+  }
+
+  /// Pointage à vérifier : le garder tel quel, ou le refuser (journée comptée absente). Le motif est noté.
+  Future<void> _review(Attendance a, {required bool accept}) {
+    final why = a.flags.map(punchFlagLabel).join(', ');
+    return accept
+        ? _send(
+            status: AttendanceStatus.present,
+            checkIn: _time(a.checkIn),
+            checkOut: _time(a.checkOut),
+            reason: 'Pointage vérifié et validé ($why).',
+            success: 'Pointage validé.',
+          )
+        : _send(
+            status: AttendanceStatus.absent,
+            checkIn: null,
+            checkOut: null,
+            reason: 'Pointage refusé après vérification ($why).',
+            success: 'Pointage refusé : journée comptée absente.',
+          );
   }
 
   @override
@@ -383,6 +411,33 @@ class _DayDialogState extends ConsumerState<_DayDialog> {
                 style: const TextStyle(color: AppColors.muted, fontSize: 12),
               ),
             const SizedBox(height: 8),
+          ],
+          if (widget.canCorrect && a != null && a.needsReview && a.checkIn != null) ...[
+            InfoNote(
+              text: 'À vérifier : ${a.flags.map(punchFlagLabel).join(', ')}. '
+                  'Touchez l’arrivée ou le départ pour voir la photo.',
+              tone: Tone.warning,
+            ),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
+                  onPressed: busy ? null : () => _review(a, accept: false),
+                  icon: const Icon(Icons.close),
+                  label: const Text('Refuser'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: busy ? null : () => _review(a, accept: true),
+                  icon: const Icon(Icons.check),
+                  label: const Text('Valider'),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 12),
           ],
           if (!widget.canCorrect)
             const InfoNote(text: 'Vos propres pointages sont corrigés par le propriétaire.')

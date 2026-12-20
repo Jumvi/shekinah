@@ -150,23 +150,38 @@ class PunchDevice {
   /// Positions successives, de plus en plus précises tant que le GPS s'affine.
   /// Une erreur arrive dans le flux : la traduire avec [locationProblemOf].
   Stream<PunchPosition> watchPosition() => Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.best),
-      ).map((p) => PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked));
+        locationSettings: kIsWeb
+            ? WebSettings(accuracy: LocationAccuracy.high)
+            : const LocationSettings(accuracy: LocationAccuracy.best),
+      ).map(_toPunch);
 
-  /// Position approximative (réseau, wifi), quand le GPS ne répond pas ; sinon la raison de l'échec.
+  /// Position rapide (réseau, wifi, ou une mesure de moins de 5 minutes), avant que le GPS ne réponde ;
+  /// sinon la raison de l'échec.
   Future<({PunchPosition? position, LocationProblem? problem})> roughPosition() async {
     try {
+      if (!kIsWeb) {
+        final last = await Geolocator.getLastKnownPosition();
+        if (last != null && DateTime.now().difference(last.timestamp) < PositionTracker.keep) {
+          return (position: _toPunch(last), problem: null);
+        }
+      }
       final p = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium, timeLimit: Duration(seconds: 15)),
+        locationSettings: kIsWeb
+            ? WebSettings(
+                accuracy: LocationAccuracy.low, maximumAge: PositionTracker.keep, timeLimit: const Duration(seconds: 15))
+            : const LocationSettings(accuracy: LocationAccuracy.medium, timeLimit: Duration(seconds: 15)),
       );
-      return (
-        position: PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked),
-        problem: null,
-      );
+      return (position: _toPunch(p), problem: null);
     } catch (e) {
       return (position: null, problem: locationProblemOf(e));
     }
   }
+
+  static PunchPosition _toPunch(Position p) =>
+      PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked);
+
+  /// Recherche de position pour pointer depuis son propre appareil, lancée avant le clic.
+  late final tracker = PositionTracker(this);
 
   /// Position actuelle, ou null (GPS éteint, refusé ou trop lent) : le pointage est alors signalé.
   Future<PunchPosition?> position({Duration timeout = const Duration(seconds: 12)}) async {
@@ -260,4 +275,114 @@ class DemoPunchDevice extends PunchDevice {
   @override
   Future<({PunchPosition? position, LocationProblem? problem})> roughPosition() async =>
       (position: await position(), problem: null);
+}
+
+/// Ce que l'on sait de la position pendant qu'on la cherche.
+class PositionState {
+  const PositionState({this.position, this.problem, this.searching = false});
+
+  /// Meilleure position de moins de [PositionTracker.keep].
+  final PunchPosition? position;
+
+  /// Pourquoi rien n'a été trouvé ; null tant qu'on cherche ou si une position est là.
+  final LocationProblem? problem;
+  final bool searching;
+}
+
+/// Cherche la position en arrière-plan dès que l'écran de pointage s'ouvre, et garde la meilleure.
+/// Une position rapide arrive d'abord ; le GPS l'affine ensuite s'il répond. On ne fait jamais attendre
+/// plus de [best] : le pointage part avec ce qu'on a, ou sans position (le responsable vérifiera).
+class PositionTracker {
+  PositionTracker(this._device);
+
+  final PunchDevice _device;
+
+  /// Une position plus ancienne n'est plus utilisée.
+  static const keep = Duration(minutes: 5);
+
+  /// Durée maximale de recherche, pour ménager la batterie.
+  static const searchFor = Duration(minutes: 2);
+
+  /// Assez précis : on arrête de chercher.
+  static const goodEnough = 20.0;
+
+  final state = ValueNotifier<PositionState>(const PositionState());
+  DateTime? _foundAt;
+  StreamSubscription<PunchPosition>? _watch;
+  Timer? _timer;
+  bool _running = false;
+  int _pending = 0;
+
+  PunchPosition? get fresh {
+    final at = _foundAt;
+    return at != null && DateTime.now().difference(at) < keep ? state.value.position : null;
+  }
+
+  /// Lance la recherche si elle ne tourne pas déjà, et si la position n'est pas déjà assez bonne.
+  Future<void> start() async {
+    final current = fresh;
+    if (_running || (current != null && current.accuracy <= goodEnough)) return;
+    _running = true;
+    state.value = PositionState(position: current, searching: true);
+    final problem = await _device.locationAccess();
+    if (!_running) return;
+    if (problem != null) return _fail(problem, stop: true);
+    _timer = Timer(searchFor, stop);
+    _pending = 2;
+    unawaited(_device.roughPosition().then((r) {
+      final p = r.position;
+      p != null ? _offer(p) : _fail(r.problem!);
+    }));
+    _watch = _device.watchPosition().listen(_offer, onError: (Object e) => _fail(locationProblemOf(e)), onDone: () {
+      if (_running) _fail(null);
+    });
+  }
+
+  void _offer(PunchPosition p) {
+    if (!_running) return;
+    final best = fresh;
+    if (best == null || p.accuracy <= best.accuracy) {
+      _foundAt = DateTime.now();
+      state.value = PositionState(position: p, searching: true);
+    }
+    if (p.accuracy <= goodEnough) stop();
+  }
+
+  /// Une des deux recherches a échoué. Sans espoir (refus, localisation éteinte), on arrête tout ;
+  /// sinon on arrête quand les deux ont échoué.
+  void _fail(LocationProblem? problem, {bool stop = false}) {
+    if (!_running) return;
+    const hopeless = {LocationIssue.blocked, LocationIssue.denied, LocationIssue.insecure, LocationIssue.serviceOff};
+    _pending--;
+    if (stop || _pending <= 0 || hopeless.contains(problem?.issue)) {
+      this.stop();
+      if (fresh == null && problem != null) state.value = PositionState(problem: problem);
+    }
+  }
+
+  void stop() {
+    _watch?.cancel();
+    _watch = null;
+    _timer?.cancel();
+    _timer = null;
+    _running = false;
+    final s = state.value;
+    if (s.searching) state.value = PositionState(position: fresh, problem: s.problem);
+  }
+
+  /// La meilleure position, en attendant au plus [wait] si on n'en a pas encore ; null sinon.
+  Future<PunchPosition?> best({Duration wait = const Duration(seconds: 10)}) async {
+    if (fresh != null) return fresh;
+    unawaited(start());
+    final found = Completer<void>();
+    void listen() {
+      if ((fresh != null || !state.value.searching) && !found.isCompleted) found.complete();
+    }
+
+    state.addListener(listen);
+    listen();
+    await found.future.timeout(wait, onTimeout: () {});
+    state.removeListener(listen);
+    return fresh;
+  }
 }

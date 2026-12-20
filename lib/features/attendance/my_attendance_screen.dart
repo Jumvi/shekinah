@@ -28,6 +28,13 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
 
   String get _home => GoRouterState.of(context).uri.path.startsWith('/seller') ? '/seller' : '/stock';
 
+  @override
+  void initState() {
+    super.initState();
+    // La position est cherchée dès l'ouverture : elle est en général prête au moment de pointer.
+    if (ref.read(meProvider).isStaff) warmUpPunchPosition(ref);
+  }
+
   /// QR de la tablette, puis empreinte. La position est mesurée pendant ce temps.
   Future<void> _punchWithPhone(UserProfile me, PunchType type) async {
     final device = ref.read(punchDeviceProvider);
@@ -151,7 +158,7 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
               if (done)
                 const InfoNote(text: 'Votre journée est complète.', tone: Tone.success)
               else if (browserPunchAvailable) ...[
-                // Sur le site : position précise, photo et code personnel, dans la boutique.
+                // Sur son propre appareil : une touche ici, puis « Confirmer » (photo et position jointes).
                 FilledButton.icon(
                   onPressed: () => showBrowserPunch(context, next),
                   icon: const Icon(Icons.how_to_reg),
@@ -162,18 +169,10 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
                     onPressed: () => showBrowserPunch(context, PunchType.departure),
                     child: const Text('Pointer mon départ'),
                   ),
-                Text(
-                  me.hasPunchCode
-                      ? 'Dans la boutique : votre position, une photo et votre code à 4 chiffres sont demandés.'
-                      : 'Choisissez d’abord votre code à 4 chiffres dans « Mon profil ».',
-                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                const Text(
+                  'Une photo et votre position sont jointes au pointage ; votre responsable peut les vérifier.',
+                  style: TextStyle(color: AppColors.muted, fontSize: 12),
                 ),
-                if (!me.hasPunchCode)
-                  OutlinedButton.icon(
-                    onPressed: () => context.push('$_home/profile'),
-                    icon: const Icon(Icons.person_outline),
-                    label: const Text('Choisir mon code'),
-                  ),
               ] else if (phoneReady) ...[
                 FilledButton.icon(
                   onPressed: busy ? null : () => _punchWithPhone(me, next),

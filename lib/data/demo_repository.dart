@@ -1211,14 +1211,20 @@ class DemoRepository implements Repository {
     final day = shopDay(p.at);
     final old = _attendance['${p.uid}_$day'];
     final arrival = p.type == PunchType.arrival;
-    final reason = p.method != 'phone' && p.code != (p.uid == demoUserId ? _myPunchCode : demoPunchCode)
+    final shop = _shops.where((s) => s.id == p.shopId).firstOrNull;
+    // Depuis son propre appareil : ni code ni périmètre, accepté puis vérifié (sauf position simulée).
+    final reason = p.method == 'tablet' && p.code != (p.uid == demoUserId ? _myPunchCode : demoPunchCode)
         ? 'Code personnel incorrect.'
         : arrival && old?.checkIn != null
             ? 'Arrivée déjà pointée ce jour.'
             : !arrival && old?.checkOut != null
                 ? 'Départ déjà pointé ce jour.'
-                : positionRefusal(_shops.where((s) => s.id == p.shopId).firstOrNull, p.position);
-    final flags = [if (p.position == null) 'noGps', if (p.method != 'phone' && photo == null) 'noPhoto'];
+                : p.browser
+                    ? ((p.position?.mocked ?? false) ? positionRefusal(shop, p.position) : null)
+                    : positionRefusal(shop, p.position);
+    final flags = p.browser
+        ? ownDevicePunchFlags(shop, p.position, hasPhoto: photo != null)
+        : [if (p.position == null) 'noGps', if (p.method != 'phone' && photo == null) 'noPhoto'];
     _change(() {
       if (photo != null) _punchPhotos[id] = photo;
       _punchResults[id] = PunchResult(accepted: reason == null, reason: reason ?? '', flags: flags);

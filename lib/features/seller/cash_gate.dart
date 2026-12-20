@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -8,6 +10,7 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import '../attendance/browser_punch.dart';
 
 /// Où en est la caisse du vendeur aujourd'hui.
 enum TillStep { loading, needPunch, outsideHours, canOpen, open, closed }
@@ -53,6 +56,11 @@ class CashGate extends ConsumerWidget {
           );
     if (step == TillStep.open || (step == TillStep.closed && showWhenClosed)) return child;
     final schedule = (settings.valueOrNull ?? const AttendanceSettings()).scheduleFor(me.shopId ?? '');
+    if (step == TillStep.needPunch && browserPunchAvailable) {
+      // La position est cherchée dès l'arrivée sur cet écran : elle est prête au moment de pointer.
+      final tracker = ref.read(punchDeviceProvider).tracker;
+      WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(tracker.start()));
+    }
 
     return Scaffold(
       appBar: appBar(title),
@@ -95,7 +103,14 @@ class CashGate extends ConsumerWidget {
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: AppColors.muted),
               ),
-              if (step == TillStep.needPunch)
+              if (step == TillStep.needPunch && browserPunchAvailable)
+                // Sur son propre appareil : cette touche, puis « Confirmer ».
+                FilledButton.icon(
+                  onPressed: () => showBrowserPunch(context, PunchType.arrival),
+                  icon: const Icon(Icons.how_to_reg_outlined),
+                  label: const Text('Pointer mon arrivée'),
+                )
+              else if (step == TillStep.needPunch)
                 FilledButton.icon(
                   onPressed: () => context.go('/seller/attendance'),
                   icon: const Icon(Icons.how_to_reg_outlined),

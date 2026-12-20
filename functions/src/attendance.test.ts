@@ -69,17 +69,24 @@ test('heure à vérifier et photo manquante', () => {
   assert.deepEqual(a.punchFlags({...base, receivedMs: 600_001, hasPhoto: false}).flags, ['clock', 'noPhoto']);
 });
 
-test('navigateur : boutique placée, photo et position précise obligatoires', () => {
-  const shop = {lat: -10.7167, lng: 25.4667};
-  const position = {lat: -10.7167, lng: 25.4667, accuracy: 30};
-  assert.equal(a.browserPunchRefusal({shop, position, hasPhoto: true}), null);
-  assert.equal(a.browserPunchRefusal({shop, position: {...position, accuracy: 150}, hasPhoto: true}), null);
-  assert.match(a.browserPunchRefusal({shop: {}, position, hasPhoto: true})!, /pas encore placée/);
-  assert.match(a.browserPunchRefusal({shop, position, hasPhoto: false})!, /Photo obligatoire/);
-  assert.match(a.browserPunchRefusal({shop, position: null, hasPhoto: true})!, /GPS/);
-  assert.match(a.browserPunchRefusal({shop, position: {...position, accuracy: 151}, hasPhoto: true})!, /imprécise/);
-  assert.match(a.browserPunchRefusal({shop, position: {lat: shop.lat, lng: shop.lng}, hasPhoto: true})!, /imprécise/);
-  assert.deepEqual(a.punchFlags({shop: {}, position: null, atMs: 0, receivedMs: 0, method: 'browser', hasPhoto: false}).flags, ['noPhoto']);
+test('son propre appareil : accepté puis vérifié, le doute est signalé', () => {
+  const shop = {lat: -10.7167, lng: 25.4667, radius: 100};
+  const base = {shop, atMs: 0, receivedMs: 0, method: 'browser', hasPhoto: true};
+  const flags = (position: {lat: number; lng: number; accuracy?: number; mocked?: boolean} | null, more = {}) =>
+    a.punchFlags({...base, position, ...more}).flags;
+  assert.deepEqual(flags({lat: shop.lat, lng: shop.lng, accuracy: 30}), []);
+  assert.deepEqual(flags({lat: shop.lat, lng: shop.lng, accuracy: 150}), []);
+  assert.deepEqual(flags({lat: shop.lat, lng: shop.lng, accuracy: 151}), ['imprecise']);
+  assert.deepEqual(flags({lat: shop.lat, lng: shop.lng}), ['imprecise']);
+  assert.deepEqual(flags(null), ['noGps']);
+  // Ordinateur : position à 3 km près, à 1 km de la boutique.
+  assert.deepEqual(flags({lat: -10.7267, lng: 25.4667, accuracy: 3000}), ['far', 'imprecise']);
+  // Boutique pas encore placée, sans photo : signalé, pas refusé.
+  assert.deepEqual(flags(null, {shop: {}, hasPhoto: false}), ['noGps', 'noPhoto']);
+  for (const f of [['noGps'], ['far', 'imprecise'], ['noPhoto'], ['clock']]) assert.equal(a.punchRefusal(f, 'browser'), null);
+  assert.match(a.punchRefusal(['mocked'], 'browser')!, /simulée/);
+  // Tablette et téléphone lié : inchangés.
+  assert.match(a.punchRefusal(['far'], 'tablet')!, /périmètre/);
 });
 
 test('jour de la boutique autour de minuit', () => {

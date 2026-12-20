@@ -22,7 +22,7 @@ export const DEFAULT_RADIUS = 100;
 /** Précision GPS au-delà de laquelle la marge n'est plus accordée, en mètres. */
 const MAX_ACCURACY_MARGIN = 100;
 
-/** Pointage depuis le navigateur du téléphone : précision GPS maximale admise, en mètres. */
+/** Pointage depuis son propre appareil : au-delà de cette précision GPS, en mètres, la position est « imprécise ». */
 export const MAX_BROWSER_ACCURACY = 150;
 
 // ---------------------------------------------------------------------------
@@ -114,27 +114,14 @@ export interface PunchCheck {
 /**
  * Pointage impossible : la boutique est placée sur la carte et l'employé est hors du rayon,
  * sans position GPS, ou avec une position simulée. Null si le pointage peut être enregistré.
+ * Depuis son propre appareil (méthode « browser »), le pointage est accepté puis vérifié :
+ * seule une position simulée le refuse, le reste est signalé au responsable.
  */
-export function punchRefusal(flags: string[]): string | null {
+export function punchRefusal(flags: string[], method = ''): string | null {
   if (flags.includes('mocked')) return 'Position simulée : désactivez toute application de fausse localisation.';
+  if (method === 'browser') return null;
   if (flags.includes('noGps')) return 'Position GPS introuvable : activez la localisation et réessayez dans la boutique.';
   if (flags.includes('far')) return 'Vous êtes hors du périmètre de la boutique : pointez sur place.';
-  return null;
-}
-
-/**
- * Pointage depuis le navigateur du téléphone personnel : sans tablette ni empreinte, il faut une boutique
- * placée sur la carte, une photo prise à l'instant et une position précise. Null si rien ne s'y oppose.
- */
-export function browserPunchRefusal(c: {shop: {lat?: number; lng?: number}; position: Position | null; hasPhoto: boolean}): string | null {
-  if (typeof c.shop.lat !== 'number' || typeof c.shop.lng !== 'number') {
-    return 'Boutique pas encore placée sur la carte : le propriétaire doit la placer (Boutiques › Adresse et emplacement).';
-  }
-  if (!c.hasPhoto) return 'Photo obligatoire : autorisez la caméra et réessayez.';
-  if (!c.position) return 'Position GPS introuvable : activez la localisation et réessayez dans la boutique.';
-  if (!(typeof c.position.accuracy === 'number' && c.position.accuracy <= MAX_BROWSER_ACCURACY)) {
-    return 'Position trop imprécise : sortez ou approchez-vous d’une fenêtre, puis réessayez.';
-  }
   return null;
 }
 
@@ -151,6 +138,11 @@ export function punchFlags(c: PunchCheck): {flags: string[]; distance: number | 
       if (distance - margin > (c.shop.radius ?? DEFAULT_RADIUS)) flags.push('far');
     }
   }
+  // Depuis son propre appareil : sans GPS (ordinateur), la position peut être à plusieurs kilomètres près.
+  if (c.method === 'browser' && c.position && !(typeof c.position.accuracy === 'number' && c.position.accuracy <= MAX_BROWSER_ACCURACY)) {
+    flags.push('imprecise');
+  }
+  if (c.method === 'browser' && !c.position && !flags.includes('noGps')) flags.push('noGps');
   if (c.position?.mocked) flags.push('mocked');
   if (Math.abs(c.receivedMs - c.atMs) > CLOCK_GAP_MS) flags.push('clock');
   if ((c.method === 'tablet' || c.method === 'browser') && !c.hasPhoto) flags.push('noPhoto');

@@ -1381,6 +1381,7 @@ enum AttendanceStatus {
 String punchFlagLabel(String flag) => switch (flag) {
       'far' => 'Loin de la boutique',
       'noGps' => 'Position inconnue',
+      'imprecise' => 'Position imprécise',
       'mocked' => 'Position simulée',
       'clock' => 'Heure à vérifier',
       'noPhoto' => 'Sans photo',
@@ -1488,8 +1489,9 @@ class PunchDetails {
   final String? photoId;
 
   String get label =>
-      '${switch (method) { 'phone' => 'Téléphone', 'browser' => 'Navigateur', _ => 'Tablette' }}'
-      '${distance == null ? '' : ' · à $distance m'}';
+      '${switch (method) { 'phone' => 'Téléphone', 'browser' => 'Son appareil', _ => 'Tablette' }}'
+      '${distance == null ? '' : ' · à ${distance! >= 1000 ? '${(distance! / 1000).toStringAsFixed(1)} km' : '$distance m'}'}'
+      '${photoId == null ? '' : ' · photo'}';
 
   static PunchDetails? from(dynamic v) {
     if (v is! Map) return null;

@@ -110,6 +110,37 @@ void main() {
     expect(fixed.corrections.last.reason, 'Malade');
   });
 
+  test('son propre appareil : accepté puis vérifié, validé ou refusé par le responsable', () async {
+    final r = DemoRepository();
+    final at = DateTime.now();
+    final seller = (await r.shopUsers('kolwezi-centre').first).first;
+    final shop = (await r.shops().first).firstWhere((s) => s.id == 'kolwezi-centre');
+    Punch punch(PunchPosition? position, {PunchType type = PunchType.arrival}) => Punch(
+        uid: seller.id, shopId: 'kolwezi-centre', type: type, at: at, signature: '', browser: true, position: position);
+    Future<PunchResult> send(Punch p) => r.punchResult(r.declarePunch(p, by: seller.id)).first;
+
+    // Position simulée : toujours refusée.
+    expect((await send(punch(PunchPosition(lat: shop.lat!, lng: shop.lng!, mocked: true)))).reason, contains('simulée'));
+    // Sans code, sans position et sans photo : accepté, à vérifier.
+    final noGps = await send(punch(null));
+    expect(noGps.accepted, isTrue);
+    expect(noGps.flags, ['noGps', 'noPhoto']);
+    // Ordinateur : à 3 km près, loin de la boutique.
+    final far = PunchPosition(lat: shop.lat! + 0.01, lng: shop.lng!, accuracy: 3000);
+    expect(ownDevicePunchFlags(shop, far, hasPhoto: true), ['far', 'imprecise']);
+    final departure = await send(punch(far, type: PunchType.departure));
+    expect(departure.accepted, isTrue);
+    expect(departure.flags, ['far', 'imprecise', 'noPhoto']);
+
+    final day = (await r.attendance(shopDay(at), '9999', uid: seller.id).first).single;
+    expect(day.needsReview, isTrue);
+    await r.correctAttendance(
+        uid: seller.id, day: shopDay(at), status: AttendanceStatus.absent, reason: 'Pointage refusé après vérification');
+    final refused = (await r.attendance(shopDay(at), '9999', uid: seller.id).first).single;
+    expect(refused.status, AttendanceStatus.absent);
+    expect(refused.needsReview, isFalse);
+  });
+
   test('mode test : le nouveau code remplace l’ancien', () async {
     final r = DemoRepository();
     await r.setPunchCode('7305');
@@ -141,7 +172,7 @@ void main() {
     expect(sums.any((s) => s.toReview > 0), isTrue);
   });
 
-  testWidgets('navigateur du téléphone : position, code, puis arrivée enregistrée', (tester) async {
+  testWidgets('son propre appareil : « Pointer mon arrivée », « Confirmer », arrivée enregistrée', (tester) async {
     forceBrowserPunch = true;
     addTearDown(() => forceBrowserPunch = false);
     tester.view.physicalSize = const Size(400, 850);
@@ -161,13 +192,10 @@ void main() {
     for (var i = 0; i < 3; i++) {
       await tester.pump(const Duration(milliseconds: 300));
     }
-    expect(find.textContaining('vous êtes dans la boutique'), findsOneWidget);
-    FilledButton send() => tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Pointer'));
-    expect(send().onPressed, isNull, reason: 'pas sans code');
-    await tester.enterText(find.widgetWithText(TextField, 'Mon code personnel (4 chiffres)'), '4821');
-    await tester.pump();
-    expect(send().onPressed, isNotNull);
-    await tester.tap(find.widgetWithText(FilledButton, 'Pointer'));
+    // Pas de code à taper : la position est déjà là, « Confirmer » suffit.
+    expect(find.text('Position trouvée.'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirmer'));
     for (var i = 0; i < 4; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump(const Duration(milliseconds: 400));

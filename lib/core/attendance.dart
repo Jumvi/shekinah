@@ -177,6 +177,24 @@ double distanceMeters(double lat1, double lng1, double lat2, double lng2) {
   return 2 * 6371000 * math.asin(math.sqrt(h));
 }
 
+/// Depuis son propre appareil : au-delà de cette précision, en mètres, la position est « imprécise »
+/// (MAX_BROWSER_ACCURACY dans functions/src/attendance.ts).
+const maxOwnDeviceAccuracy = 150.0;
+
+/// Ce que le responsable devra vérifier pour un pointage depuis son propre appareil : même liste que
+/// punchFlags côté serveur. Rien n'y bloque le pointage, sauf une position simulée ([positionRefusal]).
+List<String> ownDevicePunchFlags(Shop? shop, PunchPosition? p, {required bool hasPhoto}) => [
+      if (p == null)
+        'noGps'
+      else if (shop != null &&
+          shop.hasLocation &&
+          distanceMeters(p.lat, p.lng, shop.lat!, shop.lng!) - p.accuracy.clamp(0, _maxAccuracyMargin) > shop.radius)
+        'far',
+      if (p != null && p.accuracy > maxOwnDeviceAccuracy) 'imprecise',
+      if (p?.mocked ?? false) 'mocked',
+      if (!hasPhoto) 'noPhoto',
+    ];
+
 /// Pourquoi ce pointage serait refusé, ou null s'il est permis.
 /// Une boutique pas encore placée sur la carte ne contrôle pas la position.
 String? positionRefusal(Shop? shop, PunchPosition? p) {

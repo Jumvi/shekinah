@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/theme.dart';
@@ -15,17 +14,20 @@ import '../../data/punch_device.dart';
 import '../../models/models.dart';
 import 'punch.dart';
 
-/// Précision GPS maximale pour pointer depuis le navigateur, en mètres (MAX_BROWSER_ACCURACY dans functions/src/attendance.ts).
-const maxBrowserAccuracy = 150.0;
-
-/// Le pointage depuis le navigateur n'existe que sur le site ; vrai aussi dans les tests.
+/// Le pointage depuis son propre appareil (navigateur) n'existe que sur le site ; vrai aussi dans les tests.
 @visibleForTesting
 bool forceBrowserPunch = false;
 
 bool get browserPunchAvailable => kIsWeb || forceBrowserPunch;
 
-/// Pointer depuis le navigateur du téléphone : position précise, photo prise à l'instant et code personnel.
-/// Le serveur refait tous les contrôles (functions/src/index.ts, onPunchCreated).
+/// Lance la recherche de position avant le clic, pour qu'elle soit prête au moment de pointer.
+void warmUpPunchPosition(WidgetRef ref) {
+  if (browserPunchAvailable) unawaited(ref.read(punchDeviceProvider).tracker.start());
+}
+
+/// Pointer depuis son propre appareil en une touche : « Confirmer » prend la photo et envoie.
+/// Rien ne bloque (sauf une position simulée) : ce qui manque est signalé au responsable
+/// (functions/src/index.ts, onPunchCreated).
 Future<void> showBrowserPunch(BuildContext context, PunchType type) =>
     showDialog<void>(context: context, barrierDismissible: false, builder: (_) => BrowserPunchDialog(type: type));
 
@@ -39,15 +41,10 @@ class BrowserPunchDialog extends ConsumerStatefulWidget {
 }
 
 class _BrowserPunchDialogState extends ConsumerState<BrowserPunchDialog> {
-  final _code = TextEditingController();
-  StreamSubscription<PunchPosition>? _watch;
-  PunchPosition? _position;
-  LocationProblem? _problem;
-  bool _locating = true;
+  late final PositionTracker _tracker = ref.read(punchDeviceProvider).tracker;
   CameraController? _camera;
-  bool _cameraFailed = false;
+  final _cameraDone = Completer<void>();
   bool _busy = false;
-  String? _error;
   ({PunchResult result, DateTime at})? _done;
 
   bool get _demo => ref.read(isDemoProvider);
@@ -55,49 +52,14 @@ class _BrowserPunchDialogState extends ConsumerState<BrowserPunchDialog> {
   @override
   void initState() {
     super.initState();
-    _locate();
-    if (!_demo) _openCamera();
+    unawaited(_tracker.start());
+    _demo ? _cameraDone.complete() : _openCamera();
   }
 
   @override
   void dispose() {
-    _watch?.cancel();
     _camera?.dispose();
-    _code.dispose();
     super.dispose();
-  }
-
-  /// La position s'affine tant que le dialogue est ouvert ; on garde la plus précise.
-  Future<void> _locate() async {
-    final device = ref.read(punchDeviceProvider);
-    final problem = await device.locationAccess();
-    if (!mounted) return;
-    if (problem != null) {
-      return setState(() {
-        _problem = problem;
-        _locating = false;
-      });
-    }
-    _watch = device.watchPosition().listen(
-      (p) {
-        if (!mounted) return;
-        final best = _position;
-        if (best == null || p.accuracy <= best.accuracy) {
-          setState(() {
-            _position = p;
-            _problem = null;
-          });
-        }
-      },
-      onError: (Object e) {
-        if (mounted && _position == null) {
-          setState(() {
-            _problem = locationProblemOf(e);
-            _locating = false;
-          });
-        }
-      },
-    );
   }
 
   Future<void> _openCamera() async {
@@ -114,11 +76,15 @@ class _BrowserPunchDialogState extends ConsumerState<BrowserPunchDialog> {
       setState(() => _camera = c);
     } catch (_) {
       await c?.dispose();
-      if (mounted) setState(() => _cameraFailed = true);
+    } finally {
+      if (!_cameraDone.isCompleted) _cameraDone.complete();
+      if (mounted) setState(() {});
     }
   }
 
   Future<Uint8List?> _takePhoto() async {
+    // La caméra s'ouvre encore : on l'attend un peu, sinon le pointage part sans photo.
+    await _cameraDone.future.timeout(const Duration(seconds: 5), onTimeout: () {});
     try {
       final bytes = await (await _camera?.takePicture())?.readAsBytes();
       return bytes == null || bytes.length > maxSmallPhotoBytes ? null : bytes;
@@ -127,20 +93,11 @@ class _BrowserPunchDialogState extends ConsumerState<BrowserPunchDialog> {
     }
   }
 
-  Future<void> _submit(UserProfile me) async {
-    final position = _position;
-    if (_busy || position == null || _code.text.length != 4) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
+  Future<void> _confirm(UserProfile me) async {
+    if (_busy) return;
+    setState(() => _busy = true);
     final photo = _demo ? null : await _takePhoto();
-    if (!_demo && photo == null) {
-      return setState(() {
-        _busy = false;
-        _error = 'La photo n’a pas pu être prise : autorisez la caméra, puis réessayez.';
-      });
-    }
+    final position = await _tracker.best();
     final at = DateTime.now();
     final result = await submitPunch(
       ref,
@@ -150,14 +107,12 @@ class _BrowserPunchDialogState extends ConsumerState<BrowserPunchDialog> {
         type: widget.type,
         at: at,
         position: position,
-        code: _code.text,
         signature: '',
         browser: true,
       ),
       photo: photo,
     );
     if (!mounted) return;
-    unawaited(_watch?.cancel());
     setState(() {
       _busy = false;
       _done = (result: result, at: at);
@@ -174,37 +129,10 @@ class _BrowserPunchDialogState extends ConsumerState<BrowserPunchDialog> {
         actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Fermer'))],
       );
     }
-    if (!me.hasPunchCode) {
-      return AlertDialog(
-        title: const Text('Code personnel à choisir'),
-        content: const Text('Pour pointer, choisissez d’abord votre code à 4 chiffres dans « Mon profil ».'),
-        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Fermer'))],
-      );
-    }
 
     final shop = (ref.watch(shopsProvider).valueOrNull ?? const <Shop>[]).where((s) => s.id == me.shopId).firstOrNull;
-    final position = _position;
-    final precise = position != null && position.accuracy <= maxBrowserAccuracy;
-    final far = precise ? positionRefusal(shop, position) : null;
     final camera = _camera;
-    final photoReady = _demo || camera != null;
-    final canSend = !_busy && precise && far == null && photoReady && _code.text.length == 4 && shop?.hasLocation == true;
-
-    final (Tone tone, String text) = switch (null) {
-      _ when shop != null && !shop.hasLocation => (
-          Tone.danger,
-          'La boutique n’est pas encore placée sur la carte : le propriétaire doit la placer (Boutiques › Adresse et emplacement).'
-        ),
-      _ when _problem != null => (Tone.danger, locationProblemText(_problem!)),
-      _ when position == null => (Tone.info, 'Recherche de votre position… Restez dans la boutique, près d’une fenêtre si possible.'),
-      _ when !precise => (
-          Tone.warning,
-          'Position à ${position.accuracy.round()} m près : trop imprécise (il faut ${maxBrowserAccuracy.round()} m au plus). '
-              'Patientez, ou sortez devant la boutique.'
-        ),
-      _ when far != null => (Tone.danger, far),
-      _ => (Tone.success, 'Position à ${position.accuracy.round()} m près : vous êtes dans la boutique.'),
-    };
+    final cameraFailed = !_demo && camera == null && _cameraDone.isCompleted;
 
     return AlertDialog(
       title: Text('Pointer mon ${widget.type.label.toLowerCase()}'),
@@ -212,51 +140,72 @@ class _BrowserPunchDialogState extends ConsumerState<BrowserPunchDialog> {
       content: SizedBox(
         width: 360,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          InfoNote(text: text, tone: tone),
-          if (_locating && position == null && _problem == null) const LinearProgressIndicator(),
-          const SizedBox(height: 8),
           if (camera != null)
             Center(
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: SizedBox(height: 150, child: CameraPreview(camera)),
+                child: SizedBox(height: 200, child: CameraPreview(camera)),
               ),
             )
           else if (!_demo)
-            InfoNote(
-              text: _cameraFailed
-                  ? 'Caméra indisponible : autorisez la caméra pour ce site (cadenas à gauche de l’adresse), puis rouvrez.'
-                  : 'Ouverture de la caméra… Autorisez-la : votre photo est prise à la validation.',
-              tone: _cameraFailed ? Tone.danger : Tone.info,
+            SizedBox(
+              height: 120,
+              child: Center(
+                child: cameraFailed
+                    ? const Icon(Icons.no_photography_outlined, size: 48, color: AppColors.muted)
+                    : const CircularProgressIndicator(),
+              ),
             ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _code,
-            autofocus: true,
-            obscureText: true,
-            keyboardType: TextInputType.number,
-            maxLength: 4,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            decoration: const InputDecoration(labelText: 'Mon code personnel (4 chiffres)', counterText: ''),
-            onChanged: (_) => setState(() {}),
-            onSubmitted: (_) => canSend ? _submit(me) : null,
+          if (cameraFailed)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text('Caméra indisponible : le pointage partira sans photo.',
+                  textAlign: TextAlign.center, style: TextStyle(color: AppColors.muted, fontSize: 12)),
+            ),
+          const SizedBox(height: 10),
+          ValueListenableBuilder<PositionState>(
+            valueListenable: _tracker.state,
+            builder: (_, s, __) => _PositionLine(state: s, shop: shop),
           ),
-          if (_error != null) ...[
-            const SizedBox(height: 8),
-            InfoNote(text: _error!, tone: Tone.danger),
-          ],
-          const SizedBox(height: 8),
-          const Text('Votre position et votre photo sont envoyées avec le pointage ; le responsable peut les vérifier.',
-              style: TextStyle(color: AppColors.muted, fontSize: 12)),
         ]),
       ),
       actions: [
         TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Annuler')),
-        FilledButton(
-          onPressed: canSend ? () => _submit(me) : null,
-          child: Text(_busy ? 'Envoi…' : 'Pointer'),
+        FilledButton.icon(
+          onPressed: _busy ? null : () => _confirm(me),
+          icon: const Icon(Icons.check),
+          label: Text(_busy ? 'Envoi…' : 'Confirmer'),
         ),
       ],
     );
+  }
+}
+
+/// Une seule ligne simple sur la position : jamais bloquante.
+class _PositionLine extends StatelessWidget {
+  const _PositionLine({required this.state, required this.shop});
+
+  final PositionState state;
+  final Shop? shop;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = state.position;
+    final flags = p == null ? const <String>[] : ownDevicePunchFlags(shop, p, hasPhoto: true);
+    final (Tone tone, String text) = switch (p) {
+      null when state.searching => (Tone.info, 'Recherche de votre position…'),
+      null => (Tone.warning, 'Position non trouvée : le pointage est envoyé quand même, votre responsable vérifiera.'),
+      _ when p.mocked => (Tone.danger, 'Position simulée : désactivez toute application de fausse localisation.'),
+      _ when flags.contains('far') => (
+          Tone.warning,
+          'Vous semblez loin de la boutique : le pointage sera vérifié par votre responsable.'
+        ),
+      _ when flags.contains('imprecise') => (Tone.info, 'Position approximative : votre responsable vérifiera.'),
+      _ => (Tone.success, 'Position trouvée.'),
+    };
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      InfoNote(text: text, tone: tone),
+      if (state.searching && p == null) const LinearProgressIndicator(),
+    ]);
   }
 }

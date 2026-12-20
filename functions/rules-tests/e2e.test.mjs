@@ -67,34 +67,35 @@ test('hors du périmètre ou avec un code faux, le pointage est refusé et la ca
   assert.equal(wrong.result, 'rejected');
   const fake = await punch('simule', {position: {...SHOP, accuracy: 5, mocked: true}});
   assert.match(fake.reason, /simulée/);
-  // Navigateur du téléphone : sans photo, imprécis, hors du rayon, code faux ou pour un autre, refusé.
-  assert.match((await browserPunch('nav-photo', {hasPhoto: false})).reason, /Photo obligatoire/);
-  assert.match((await browserPunch('nav-flou', {position: {...SHOP, accuracy: 900, mocked: false}})).reason, /imprécise/);
-  assert.match((await browserPunch('nav-loin', {position: {lat: SHOP.lat + 0.01, lng: SHOP.lng, accuracy: 20, mocked: false}})).reason, /périmètre/);
-  assert.match((await browserPunch('nav-code', {code: '9999'})).reason, /incorrect/);
+  // Depuis son propre appareil : une position simulée ou un pointage pour un autre restent refusés.
+  assert.match((await browserPunch('nav-simule', {position: {...SHOP, accuracy: 5, mocked: true}})).reason, /simulée/);
   assert.equal(await browserPunch('nav-autre', {uid: 'autre'}), null, 'refusé par les règles');
   assert.equal(await get(`attendance/vendeur_${day}`), null);
   assert.equal(await open(), false);
 });
 
-test('navigateur du téléphone : position précise, photo et code acceptés', async () => {
+test('son propre appareil : sans code, accepté même sans position ni photo, et signalé', async () => {
   // Un autre vendeur, pour garder l'arrivée du vendeur principal aux tests suivants.
-  await write(null, 'users/nav', {role: 'seller', shopId: 's1', active: true, name: 'Nav', permissions: [], hasPunchCode: true});
-  await write(null, 'userSecrets/nav', {punch: attendance.hashCode('5937'), punchFails: 0});
+  await write(null, 'users/nav', {role: 'seller', shopId: 's1', active: true, name: 'Nav', permissions: [], hasPunchCode: false});
   const ok = await write('nav', 'attendancePunches/nav-ok', {
-    uid: 'nav', shopId: 's1', type: 'in', method: 'browser', at: new Date(), position: {...SHOP, accuracy: 25, mocked: false},
-    hasPhoto: true, code: '5937', signature: '', createdBy: 'nav', applied: false, createdAt: SERVER_TIME,
+    uid: 'nav', shopId: 's1', type: 'in', method: 'browser', at: new Date(), position: {lat: SHOP.lat + 0.01, lng: SHOP.lng, accuracy: 2500, mocked: false},
+    hasPhoto: false, signature: '', createdBy: 'nav', applied: false, createdAt: SERVER_TIME,
   }, 'create');
   assert.equal(ok, true);
   const p = await waitFor('attendancePunches/nav-ok', (d) => d.applied === true);
   assert.equal(p.result, 'accepted', `pointage refusé : ${p.reason}`);
-  assert.equal(p.code, undefined, 'le code personnel doit être effacé');
+  assert.deepEqual([...p.flags].sort(), ['far', 'imprecise', 'noPhoto']);
   const a = await waitFor(`attendance/nav_${day}`, (d) => d.checkIn instanceof Date);
   assert.equal(a.in.method, 'browser');
-  // La caisse s'ouvre après ce pointage.
-  assert.equal(await write('nav', `cashSessions/nav_${day}`, {
-    shopId: 's1', sellerId: 'nav', sellerName: 'Nav', day, status: 'open', reopenCount: 0, openedAt: SERVER_TIME,
-  }), true);
+  assert.equal(a.reviewed, false, 'à vérifier par le responsable');
+  // Départ sans aucune position : accepté aussi.
+  await write('nav', 'attendancePunches/nav-out', {
+    uid: 'nav', shopId: 's1', type: 'out', method: 'browser', at: new Date(), position: null,
+    hasPhoto: false, signature: '', createdBy: 'nav', applied: false, createdAt: SERVER_TIME,
+  }, 'create');
+  const out = await waitFor('attendancePunches/nav-out', (d) => d.applied === true);
+  assert.equal(out.result, 'accepted', `départ refusé : ${out.reason}`);
+  assert.deepEqual(out.flags, ['noGps', 'noPhoto']);
 });
 
 test('arrivée acceptée : la caisse s’ouvre et la vente sort du stock', async () => {

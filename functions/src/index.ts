@@ -1051,7 +1051,8 @@ export const onPunchCreated = onDocumentCreated('attendancePunches/{punchId}', a
   if (!snap) return;
   const method = snap.get('method');
   const tabletId = method === 'phone' ? attendance.parseQr(snap.get('qr'))?.tabletId : snap.get('tabletId');
-  // Le navigateur du téléphone n'a pas de tablette : il prouve la présence par la position, la photo et le code.
+  // Depuis son propre appareil (navigateur), pas de tablette : le compte connecté dit qui pointe ; la position
+  // et la photo sont jointes, et ce qui manque est signalé au responsable au lieu de bloquer.
   const tablet = method === 'browser' ? null : await loadTablet(tabletId);
 
   await db.runTransaction(async (tx) => {
@@ -1081,7 +1082,7 @@ export const onPunchCreated = onDocumentCreated('attendancePunches/{punchId}', a
     }
     if (atMs - receivedMs > attendance.CLOCK_GAP_MS) return void reject('L’heure de l’appareil est en avance.');
 
-    /** Code personnel à 4 chiffres (tablette et navigateur) ; bloqué 15 minutes après trop d'essais. Rend le refus. */
+    /** Code personnel à 4 chiffres (tablette) ; bloqué 15 minutes après trop d'essais. Rend le refus. */
     const codeRefusal = (): string | null => {
       if ((secrets.get('punchLockedUntil')?.toMillis() ?? 0) > receivedMs) return 'Trop de codes faux. Réessayez dans 15 minutes.';
       if (!secrets.get('punch')) return 'Aucun code personnel : à choisir dans « Mon profil ».';
@@ -1099,10 +1100,7 @@ export const onPunchCreated = onDocumentCreated('attendancePunches/{punchId}', a
     };
 
     if (browser) {
-      const refused = attendance.browserPunchRefusal({shop: shop.data() ?? {}, position: p.position ?? null, hasPhoto: p.hasPhoto === true});
-      if (refused) return void reject(refused);
-      const wrong = codeRefusal();
-      if (wrong) return void reject(wrong);
+      // Ni code ni précision exigés : accepté puis vérifié (punchFlags).
     } else if (p.method === 'phone') {
       const qr = attendance.parseQr(p.qr)!;
       if (!attendance.signatureMatches(tablet!.secret, attendance.qrMessage(qr.tabletId, qr.step), qr.signature)) return void reject('QR non valable.');
@@ -1125,8 +1123,8 @@ export const onPunchCreated = onDocumentCreated('attendancePunches/{punchId}', a
     const {flags, distance} = attendance.punchFlags({
       position: p.position ?? null, shop: shop.data() ?? {}, atMs, receivedMs, method: p.method, hasPhoto: p.hasPhoto === true,
     });
-    // Position contrôlée seulement si la boutique est placée sur la carte (punchFlags).
-    const refusal = attendance.punchRefusal(flags);
+    // Position contrôlée seulement si la boutique est placée sur la carte (punchFlags) ; signalée seulement depuis le navigateur.
+    const refusal = attendance.punchRefusal(flags, p.method);
     if (refusal) return void reject(refusal);
     const schedule = attendance.scheduleFor(settings.data(), p.shopId);
     const details = {at: p.at, receivedAt: p.createdAt, method: p.method, distance, photoId: p.hasPhoto === true ? punch.id : null};
