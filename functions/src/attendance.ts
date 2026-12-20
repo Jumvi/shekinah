@@ -22,6 +22,9 @@ export const DEFAULT_RADIUS = 100;
 /** Précision GPS au-delà de laquelle la marge n'est plus accordée, en mètres. */
 const MAX_ACCURACY_MARGIN = 100;
 
+/** Pointage depuis le navigateur du téléphone : précision GPS maximale admise, en mètres. */
+export const MAX_BROWSER_ACCURACY = 150;
+
 // ---------------------------------------------------------------------------
 // Codes et signatures
 // ---------------------------------------------------------------------------
@@ -119,6 +122,22 @@ export function punchRefusal(flags: string[]): string | null {
   return null;
 }
 
+/**
+ * Pointage depuis le navigateur du téléphone personnel : sans tablette ni empreinte, il faut une boutique
+ * placée sur la carte, une photo prise à l'instant et une position précise. Null si rien ne s'y oppose.
+ */
+export function browserPunchRefusal(c: {shop: {lat?: number; lng?: number}; position: Position | null; hasPhoto: boolean}): string | null {
+  if (typeof c.shop.lat !== 'number' || typeof c.shop.lng !== 'number') {
+    return 'Boutique pas encore placée sur la carte : le propriétaire doit la placer (Boutiques › Adresse et emplacement).';
+  }
+  if (!c.hasPhoto) return 'Photo obligatoire : autorisez la caméra et réessayez.';
+  if (!c.position) return 'Position GPS introuvable : activez la localisation et réessayez dans la boutique.';
+  if (!(typeof c.position.accuracy === 'number' && c.position.accuracy <= MAX_BROWSER_ACCURACY)) {
+    return 'Position trop imprécise : sortez ou approchez-vous d’une fenêtre, puis réessayez.';
+  }
+  return null;
+}
+
 /** Ce que le gérant doit vérifier ; voir `punchRefusal` pour ce qui refuse le pointage. */
 export function punchFlags(c: PunchCheck): {flags: string[]; distance: number | null} {
   const flags: string[] = [];
@@ -134,7 +153,7 @@ export function punchFlags(c: PunchCheck): {flags: string[]; distance: number | 
   }
   if (c.position?.mocked) flags.push('mocked');
   if (Math.abs(c.receivedMs - c.atMs) > CLOCK_GAP_MS) flags.push('clock');
-  if (c.method === 'tablet' && !c.hasPhoto) flags.push('noPhoto');
+  if ((c.method === 'tablet' || c.method === 'browser') && !c.hasPhoto) flags.push('noPhoto');
   return {flags, distance};
 }
 

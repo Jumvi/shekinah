@@ -11,6 +11,7 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import 'browser_punch.dart';
 import 'punch.dart';
 
 /// « Ma présence » : pointer, et voir son mois.
@@ -149,7 +150,31 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
               const SizedBox(height: 12),
               if (done)
                 const InfoNote(text: 'Votre journée est complète.', tone: Tone.success)
-              else if (phoneReady) ...[
+              else if (browserPunchAvailable) ...[
+                // Sur le site : position précise, photo et code personnel, dans la boutique.
+                FilledButton.icon(
+                  onPressed: () => showBrowserPunch(context, next),
+                  icon: const Icon(Icons.how_to_reg),
+                  label: Text('Pointer mon ${next.label.toLowerCase()}'),
+                ),
+                if (next == PunchType.arrival)
+                  TextButton(
+                    onPressed: () => showBrowserPunch(context, PunchType.departure),
+                    child: const Text('Pointer mon départ'),
+                  ),
+                Text(
+                  me.hasPunchCode
+                      ? 'Dans la boutique : votre position, une photo et votre code à 4 chiffres sont demandés.'
+                      : 'Choisissez d’abord votre code à 4 chiffres dans « Mon profil ».',
+                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                ),
+                if (!me.hasPunchCode)
+                  OutlinedButton.icon(
+                    onPressed: () => context.push('$_home/profile'),
+                    icon: const Icon(Icons.person_outline),
+                    label: const Text('Choisir mon code'),
+                  ),
+              ] else if (phoneReady) ...[
                 FilledButton.icon(
                   onPressed: busy ? null : () => _punchWithPhone(me, next),
                   icon: const Icon(Icons.fingerprint),
@@ -308,7 +333,7 @@ class _HowToPunch extends StatelessWidget {
       if (!canLinkHere) ...[
         const SizedBox(height: 8),
         const InfoNote(
-            text: 'On ne pointe pas depuis un navigateur ou un ordinateur : sa position n’est pas fiable.',
+            text: 'Sur le site (navigateur du téléphone), on pointe aussi avec sa position, une photo et son code.',
             tone: Tone.info),
       ],
       const SizedBox(height: 4),

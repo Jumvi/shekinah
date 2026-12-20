@@ -52,6 +52,34 @@ LocationProblem locationProblemOf(Object error) {
   };
 }
 
+/// Raison précise, avec où régler, et le détail technique s'il y en a un.
+String locationProblemText(LocationProblem p) {
+  const browserTip = 'Si le site est déjà autorisé, c’est l’appareil qui bloque le navigateur : '
+      'Mac › Réglages Système › Confidentialité et sécurité › Service de localisation › activez-le, et votre navigateur ; '
+      'Windows › Paramètres › Confidentialité › Localisation ; '
+      'Android › Paramètres › Applications › Chrome › Autorisations › Position › Autoriser ; '
+      'iPhone › Réglages › Confidentialité › Service de localisation › Sites Safari › « Lorsque l’app est active ».';
+  const fallback = 'Pour placer une boutique, vous pouvez aussi toucher la carte ou « Coller des coordonnées ».';
+  final text = switch (p.issue) {
+    LocationIssue.serviceOff =>
+      'La localisation de l’appareil est éteinte. Activez-la (« Position » dans les réglages rapides), puis réessayez.',
+    LocationIssue.denied => 'L’accès à la position n’a pas été accordé. Réessayez et choisissez « Autoriser ».',
+    LocationIssue.blocked => kIsWeb
+        ? 'Le navigateur n’a pas donné la position. Touchez le cadenas (ou ⓘ) à gauche de l’adresse du site, '
+            'mettez « Position » sur « Autoriser », rechargez la page, puis réessayez. $browserTip'
+        : 'La position est bloquée pour l’application. Ouvrez Réglages › Applications › La Shekinah GFS › '
+            'Autorisations › Position › « Autoriser », puis réessayez.',
+    LocationIssue.insecure => 'Ce site est ouvert sans « https » : le navigateur interdit alors la position. '
+        'Ouvrez l’adresse officielle qui commence par https://.',
+    LocationIssue.unavailable => 'L’appareil n’arrive pas à se situer (ni GPS, ni wifi, ni réseau). '
+        'Activez la localisation et le wifi, approchez-vous d’une fenêtre, puis réessayez. $fallback',
+    LocationIssue.timeout => 'La position n’est pas arrivée à temps. Approchez-vous d’une fenêtre ou sortez, puis réessayez. '
+        '$fallback',
+    LocationIssue.failed => 'La position n’a pas pu être obtenue. $fallback',
+  };
+  return p.detail == null ? text : '$text\n(Détail technique : ${p.detail})';
+}
+
 /// La position n'est permise qu'en https (ou sur l'ordinateur de développement).
 bool get _insecureWeb =>
     kIsWeb && Uri.base.scheme != 'https' && !const {'localhost', '127.0.0.1'}.contains(Uri.base.host);

@@ -1410,6 +1410,7 @@ class Punch {
     this.qr,
     this.tabletId,
     this.code,
+    this.browser = false,
   });
 
   final String uid;
@@ -1426,7 +1427,10 @@ class Punch {
   final String? tabletId;
   final String? code;
 
-  String get method => qr != null ? 'phone' : 'tablet';
+  /// Depuis le navigateur du téléphone : position, photo et code personnel, sans tablette.
+  final bool browser;
+
+  String get method => browser ? 'browser' : (qr != null ? 'phone' : 'tablet');
 }
 
 /// Réponse du serveur à un pointage ; [accepted] est null tant qu'il n'a pas répondu.
@@ -1484,7 +1488,8 @@ class PunchDetails {
   final String? photoId;
 
   String get label =>
-      '${method == 'phone' ? 'Téléphone' : 'Tablette'}${distance == null ? '' : ' · à $distance m'}';
+      '${switch (method) { 'phone' => 'Téléphone', 'browser' => 'Navigateur', _ => 'Tablette' }}'
+      '${distance == null ? '' : ' · à $distance m'}';
 
   static PunchDetails? from(dynamic v) {
     if (v is! Map) return null;

@@ -1049,8 +1049,10 @@ async function loadTablet(id: unknown): Promise<{shopId: string; secret: string}
 export const onPunchCreated = onDocumentCreated('attendancePunches/{punchId}', async (event) => {
   const snap = event.data;
   if (!snap) return;
-  const tabletId = snap.get('method') === 'phone' ? attendance.parseQr(snap.get('qr'))?.tabletId : snap.get('tabletId');
-  const tablet = await loadTablet(tabletId);
+  const method = snap.get('method');
+  const tabletId = method === 'phone' ? attendance.parseQr(snap.get('qr'))?.tabletId : snap.get('tabletId');
+  // Le navigateur du téléphone n'a pas de tablette : il prouve la présence par la position, la photo et le code.
+  const tablet = method === 'browser' ? null : await loadTablet(tabletId);
 
   await db.runTransaction(async (tx) => {
     const punch = await tx.get(snap.ref);
@@ -1071,23 +1073,18 @@ export const onPunchCreated = onDocumentCreated('attendancePunches/{punchId}', a
     const reject = (reason: string) => close({result: 'rejected', reason});
 
     if (user.get('active') !== true || !SHOP_ROLES.includes(user.get('role'))) return void reject('Compte inactif.');
-    if (!tablet) return void reject('Tablette non enregistrée.');
-    if (tablet.shopId !== p.shopId || !assignedShops(user.data()!).includes(p.shopId)) return void reject('Cette personne n’est pas de cette boutique.');
+    const browser = p.method === 'browser';
+    if (browser && p.uid !== p.createdBy) return void reject('On ne pointe que pour soi depuis son téléphone.');
+    if (!browser && !tablet) return void reject('Tablette non enregistrée.');
+    if ((tablet && tablet.shopId !== p.shopId) || !assignedShops(user.data()!).includes(p.shopId)) {
+      return void reject('Cette personne n’est pas de cette boutique.');
+    }
     if (atMs - receivedMs > attendance.CLOCK_GAP_MS) return void reject('L’heure de l’appareil est en avance.');
 
-    if (p.method === 'phone') {
-      const qr = attendance.parseQr(p.qr)!;
-      if (!attendance.signatureMatches(tablet.secret, attendance.qrMessage(qr.tabletId, qr.step), qr.signature)) return void reject('QR non valable.');
-      if (!attendance.qrIsFresh(qr.step, atMs, receivedMs)) return void reject('QR expiré. Vérifiez l’heure de la tablette et du téléphone.');
-      if (!attendance.signatureMatches(secrets.get('phone.key'), attendance.punchMessage(p.uid, p.type, atMs, p.qr), p.signature)) {
-        return void reject('Ce téléphone n’est pas celui de l’employé.');
-      }
-    } else {
-      if (!attendance.signatureMatches(tablet.secret, attendance.punchMessage(p.uid, p.type, atMs, p.tabletId), p.signature)) {
-        return void reject('Tablette non reconnue.');
-      }
-      if ((secrets.get('punchLockedUntil')?.toMillis() ?? 0) > receivedMs) return void reject('Trop de codes faux. Réessayez dans 15 minutes.');
-      if (!secrets.get('punch')) return void reject('Aucun code personnel : à choisir dans « Mon profil ».');
+    /** Code personnel à 4 chiffres (tablette et navigateur) ; bloqué 15 minutes après trop d'essais. Rend le refus. */
+    const codeRefusal = (): string | null => {
+      if ((secrets.get('punchLockedUntil')?.toMillis() ?? 0) > receivedMs) return 'Trop de codes faux. Réessayez dans 15 minutes.';
+      if (!secrets.get('punch')) return 'Aucun code personnel : à choisir dans « Mon profil ».';
       if (!attendance.codeMatches(p.code, secrets.get('punch'))) {
         const fails = Number(secrets.get('punchFails') ?? 0) + 1;
         const locked = fails >= attendance.MAX_CODE_FAILS;
@@ -1095,9 +1092,30 @@ export const onPunchCreated = onDocumentCreated('attendancePunches/{punchId}', a
           punchFails: locked ? 0 : fails,
           punchLockedUntil: locked ? Timestamp.fromMillis(receivedMs + attendance.PUNCH_LOCK_MS) : null,
         });
-        return void reject('Code personnel incorrect.');
+        return 'Code personnel incorrect.';
       }
       if (secrets.get('punchFails')) tx.update(secrets.ref, {punchFails: 0});
+      return null;
+    };
+
+    if (browser) {
+      const refused = attendance.browserPunchRefusal({shop: shop.data() ?? {}, position: p.position ?? null, hasPhoto: p.hasPhoto === true});
+      if (refused) return void reject(refused);
+      const wrong = codeRefusal();
+      if (wrong) return void reject(wrong);
+    } else if (p.method === 'phone') {
+      const qr = attendance.parseQr(p.qr)!;
+      if (!attendance.signatureMatches(tablet!.secret, attendance.qrMessage(qr.tabletId, qr.step), qr.signature)) return void reject('QR non valable.');
+      if (!attendance.qrIsFresh(qr.step, atMs, receivedMs)) return void reject('QR expiré. Vérifiez l’heure de la tablette et du téléphone.');
+      if (!attendance.signatureMatches(secrets.get('phone.key'), attendance.punchMessage(p.uid, p.type, atMs, p.qr), p.signature)) {
+        return void reject('Ce téléphone n’est pas celui de l’employé.');
+      }
+    } else {
+      if (!attendance.signatureMatches(tablet!.secret, attendance.punchMessage(p.uid, p.type, atMs, p.tabletId), p.signature)) {
+        return void reject('Tablette non reconnue.');
+      }
+      const wrong = codeRefusal();
+      if (wrong) return void reject(wrong);
     }
 
     const ms = (field: string): number | null => current.get(field)?.toMillis() ?? null;

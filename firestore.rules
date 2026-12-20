@@ -96,7 +96,8 @@ service cloud.firestore {
         && request.resource.data.shopId == myShop()
         && request.resource.data.type in ['in', 'out']
         && (request.resource.data.method == 'tablet'
-          || (request.resource.data.method == 'phone' && request.resource.data.uid == request.auth.uid))
+          // Téléphone (empreinte) ou navigateur du téléphone (position, photo, code) : on ne pointe que pour soi.
+          || (request.resource.data.method in ['phone', 'browser'] && request.resource.data.uid == request.auth.uid))
         && request.resource.data.uid is string
         && request.resource.data.at is timestamp
         && request.resource.data.applied == false

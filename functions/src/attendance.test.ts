@@ -69,6 +69,19 @@ test('heure à vérifier et photo manquante', () => {
   assert.deepEqual(a.punchFlags({...base, receivedMs: 600_001, hasPhoto: false}).flags, ['clock', 'noPhoto']);
 });
 
+test('navigateur : boutique placée, photo et position précise obligatoires', () => {
+  const shop = {lat: -10.7167, lng: 25.4667};
+  const position = {lat: -10.7167, lng: 25.4667, accuracy: 30};
+  assert.equal(a.browserPunchRefusal({shop, position, hasPhoto: true}), null);
+  assert.equal(a.browserPunchRefusal({shop, position: {...position, accuracy: 150}, hasPhoto: true}), null);
+  assert.match(a.browserPunchRefusal({shop: {}, position, hasPhoto: true})!, /pas encore placée/);
+  assert.match(a.browserPunchRefusal({shop, position, hasPhoto: false})!, /Photo obligatoire/);
+  assert.match(a.browserPunchRefusal({shop, position: null, hasPhoto: true})!, /GPS/);
+  assert.match(a.browserPunchRefusal({shop, position: {...position, accuracy: 151}, hasPhoto: true})!, /imprécise/);
+  assert.match(a.browserPunchRefusal({shop, position: {lat: shop.lat, lng: shop.lng}, hasPhoto: true})!, /imprécise/);
+  assert.deepEqual(a.punchFlags({shop: {}, position: null, atMs: 0, receivedMs: 0, method: 'browser', hasPhoto: false}).flags, ['noPhoto']);
+});
+
 test('jour de la boutique autour de minuit', () => {
   assert.equal(a.shopDay(Date.UTC(2026, 11, 15, 21, 59)), '2026-12-15');
   assert.equal(a.shopDay(Date.UTC(2026, 11, 15, 22, 0)), '2026-12-16');

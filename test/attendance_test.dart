@@ -6,6 +6,7 @@ import 'package:gestion_boutiques/app/router.dart';
 import 'package:gestion_boutiques/core/attendance.dart';
 import 'package:gestion_boutiques/data/demo_repository.dart';
 import 'package:gestion_boutiques/data/providers.dart';
+import 'package:gestion_boutiques/features/attendance/browser_punch.dart';
 import 'package:gestion_boutiques/main.dart';
 import 'package:gestion_boutiques/models/models.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -138,6 +139,44 @@ void main() {
     expect(sums.any((s) => s.justified > 0), isTrue);
     expect(sums.any((s) => s.late > 0), isTrue);
     expect(sums.any((s) => s.toReview > 0), isTrue);
+  });
+
+  testWidgets('navigateur du téléphone : position, code, puis arrivée enregistrée', (tester) async {
+    forceBrowserPunch = true;
+    addTearDown(() => forceBrowserPunch = false);
+    tester.view.physicalSize = const Size(400, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const AppRoot(startInDemo: true, child: GestionBoutiquesApp()));
+    await tester.pump(const Duration(milliseconds: 500));
+    final container = ProviderScope.containerOf(tester.element(find.byType(GestionBoutiquesApp)));
+    await container.read(repositoryProvider).setView(demoUserId, Role.seller, 'kolwezi-centre');
+    await tester.pump(const Duration(milliseconds: 500));
+    container.read(routerProvider).go('/seller/attendance');
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    tester.takeException();
+    await tester.tap(find.text('Pointer mon arrivée'));
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(find.textContaining('vous êtes dans la boutique'), findsOneWidget);
+    FilledButton send() => tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Pointer'));
+    expect(send().onPressed, isNull, reason: 'pas sans code');
+    await tester.enterText(find.widgetWithText(TextField, 'Mon code personnel (4 chiffres)'), '4821');
+    await tester.pump();
+    expect(send().onPressed, isNotNull);
+    await tester.tap(find.widgetWithText(FilledButton, 'Pointer'));
+    for (var i = 0; i < 4; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    expect(find.textContaining('Arrivée enregistrée'), findsOneWidget);
+    await tester.tap(find.text('Fermer'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Pointer mon départ'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
   });
 
   for (final size in [const Size(400, 850), const Size(820, 1180), const Size(1400, 1000)]) {

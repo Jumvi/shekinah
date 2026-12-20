@@ -39,6 +39,16 @@ async function punch(id, {type = 'in', code = '4821', position = {...SHOP, accur
   return waitFor(`attendancePunches/${id}`, (d) => d.applied === true);
 }
 
+/** Pointage depuis le navigateur du téléphone : position, photo et code, sans tablette. */
+async function browserPunch(id, {type = 'in', code = '4821', position = {...SHOP, accuracy: 20, mocked: false}, hasPhoto = true, uid = 'vendeur'} = {}) {
+  const ok = await write('vendeur', `attendancePunches/${id}`, {
+    uid, shopId: 's1', type, method: 'browser', at: new Date(), position, hasPhoto, code, signature: '',
+    createdBy: 'vendeur', applied: false, createdAt: SERVER_TIME,
+  }, 'create');
+  if (!ok) return null;
+  return waitFor(`attendancePunches/${id}`, (d) => d.applied === true);
+}
+
 const open = () => write('vendeur', `cashSessions/vendeur_${day}`, {
   shopId: 's1', sellerId: 'vendeur', sellerName: 'Vendeur', day, status: 'open', reopenCount: 0, openedAt: SERVER_TIME,
 });
@@ -57,8 +67,34 @@ test('hors du périmètre ou avec un code faux, le pointage est refusé et la ca
   assert.equal(wrong.result, 'rejected');
   const fake = await punch('simule', {position: {...SHOP, accuracy: 5, mocked: true}});
   assert.match(fake.reason, /simulée/);
+  // Navigateur du téléphone : sans photo, imprécis, hors du rayon, code faux ou pour un autre, refusé.
+  assert.match((await browserPunch('nav-photo', {hasPhoto: false})).reason, /Photo obligatoire/);
+  assert.match((await browserPunch('nav-flou', {position: {...SHOP, accuracy: 900, mocked: false}})).reason, /imprécise/);
+  assert.match((await browserPunch('nav-loin', {position: {lat: SHOP.lat + 0.01, lng: SHOP.lng, accuracy: 20, mocked: false}})).reason, /périmètre/);
+  assert.match((await browserPunch('nav-code', {code: '9999'})).reason, /incorrect/);
+  assert.equal(await browserPunch('nav-autre', {uid: 'autre'}), null, 'refusé par les règles');
   assert.equal(await get(`attendance/vendeur_${day}`), null);
   assert.equal(await open(), false);
+});
+
+test('navigateur du téléphone : position précise, photo et code acceptés', async () => {
+  // Un autre vendeur, pour garder l'arrivée du vendeur principal aux tests suivants.
+  await write(null, 'users/nav', {role: 'seller', shopId: 's1', active: true, name: 'Nav', permissions: [], hasPunchCode: true});
+  await write(null, 'userSecrets/nav', {punch: attendance.hashCode('5937'), punchFails: 0});
+  const ok = await write('nav', 'attendancePunches/nav-ok', {
+    uid: 'nav', shopId: 's1', type: 'in', method: 'browser', at: new Date(), position: {...SHOP, accuracy: 25, mocked: false},
+    hasPhoto: true, code: '5937', signature: '', createdBy: 'nav', applied: false, createdAt: SERVER_TIME,
+  }, 'create');
+  assert.equal(ok, true);
+  const p = await waitFor('attendancePunches/nav-ok', (d) => d.applied === true);
+  assert.equal(p.result, 'accepted', `pointage refusé : ${p.reason}`);
+  assert.equal(p.code, undefined, 'le code personnel doit être effacé');
+  const a = await waitFor(`attendance/nav_${day}`, (d) => d.checkIn instanceof Date);
+  assert.equal(a.in.method, 'browser');
+  // La caisse s'ouvre après ce pointage.
+  assert.equal(await write('nav', `cashSessions/nav_${day}`, {
+    shopId: 's1', sellerId: 'nav', sellerName: 'Nav', day, status: 'open', reopenCount: 0, openedAt: SERVER_TIME,
+  }), true);
 });
 
 test('arrivée acceptée : la caisse s’ouvre et la vente sort du stock', async () => {

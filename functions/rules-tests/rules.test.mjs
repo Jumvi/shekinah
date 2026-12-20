@@ -145,6 +145,16 @@ test('fiche produit : le propriétaire modifie tout, le gérant autorisé les in
   assert.equal(await change('vendeur', {name: 'Autre'}), false);
 });
 
+test('pointage depuis le navigateur : seulement pour soi', async () => {
+  const punch = (by, uid, method = 'browser') => add(by, 'attendancePunches', {
+    uid, shopId: 's1', type: 'in', method, at: new Date(), position: {lat: -10.7, lng: 25.4, accuracy: 20, mocked: false},
+    hasPhoto: true, code: '4821', signature: '', createdBy: by, applied: false, createdAt: SERVER_TIME,
+  });
+  assert.equal(await punch('vendeur', 'vendeur'), true);
+  assert.equal(await punch('vendeur', 'tardif'), false);
+  assert.equal(await punch('vendeur', 'vendeur', 'autre'), false);
+});
+
 test('un compte désactivé ne lit plus rien et n’écrit plus rien', async () => {
   await write(null, `attendance/renvoye_${day}`, {uid: 'renvoye', shopId: 's1', day, checkIn: new Date()});
   assert.equal(await read('renvoye', 'products/p1'), false);

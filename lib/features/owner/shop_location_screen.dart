@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -295,34 +294,7 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
     _place(LatLng(found.lat, found.lng), gps: found.accuracy);
   }
 
-  /// Raison précise, avec où régler, et le détail technique s'il y en a un.
-  String _problemText(LocationProblem p) {
-    const browserTip = 'Si le site est déjà autorisé, c’est l’appareil qui bloque le navigateur : '
-        'Mac › Réglages Système › Confidentialité et sécurité › Service de localisation › activez-le, et votre navigateur ; '
-        'Windows › Paramètres › Confidentialité › Localisation ; '
-        'Android › Paramètres › Applications › Chrome › Autorisations › Position › Autoriser ; '
-        'iPhone › Réglages › Confidentialité › Service de localisation › Sites Safari › « Lorsque l’app est active ».';
-    const fallback = 'Vous pouvez aussi toucher la carte sur la boutique ou « Coller des coordonnées ».';
-    final text = switch (p.issue) {
-      LocationIssue.serviceOff =>
-        'La localisation de l’appareil est éteinte. Activez-la (« Position » dans les réglages rapides), puis réessayez.',
-      LocationIssue.denied => 'L’accès à la position n’a pas été accordé. Touchez de nouveau « Je suis sur place » '
-          'et choisissez « Autoriser ».',
-      LocationIssue.blocked => kIsWeb
-          ? 'Le navigateur n’a pas donné la position. Touchez le cadenas (ou ⓘ) à gauche de l’adresse du site, '
-              'mettez « Position » sur « Autoriser », rechargez la page, puis réessayez. $browserTip'
-          : 'La position est bloquée pour l’application. Ouvrez Réglages › Applications › La Shekinah GFS › '
-              'Autorisations › Position › « Autoriser », puis réessayez.',
-      LocationIssue.insecure => 'Ce site est ouvert sans « https » : le navigateur interdit alors la position. '
-          'Ouvrez l’adresse officielle qui commence par https://.',
-      LocationIssue.unavailable => 'L’appareil n’arrive pas à se situer (ni GPS, ni wifi, ni réseau). '
-          'Activez la localisation et le wifi, approchez-vous d’une fenêtre, puis réessayez. $fallback',
-      LocationIssue.timeout => 'La position n’est pas arrivée à temps. Approchez-vous d’une fenêtre ou sortez, puis réessayez. '
-          '$fallback',
-      LocationIssue.failed => 'La position n’a pas pu être obtenue. $fallback',
-    };
-    return p.detail == null ? text : '$text\n(Détail technique : ${p.detail})';
-  }
+  String _problemText(LocationProblem p) => locationProblemText(p);
 
   Future<void> _pasteCoordinates() async {
     final value = await showDialog<LatLng>(context: context, builder: (_) => const _CoordinatesDialog());
