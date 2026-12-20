@@ -151,6 +151,10 @@ service cloud.firestore {
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['avgCost', 'totalQty']);
       // Prix unique, changé par un gérant autorisé.
       allow update: if hasPerm('setPrice') && changes(['price', 'updatedAt']) && request.resource.data.price > 0;
+      // Fiche (nom, référence, engin, marque, catégorie) : gérant autorisé à ajouter des produits.
+      allow update: if hasPerm('createProduct')
+        && changes(['name', 'reference', 'engine', 'brand', 'category', 'updatedAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0;
       // Sinon, le gérant ne change que la photo.
       allow update: if isManager()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photoUrl', 'updatedAt'])
@@ -317,6 +321,11 @@ service cloud.firestore {
         && request.resource.data.status == 'pending'
         && (
           (isSeller() && request.resource.data.type in ['return', 'exchange'])
+          // Caisse du jour fermée (désordre, erreur) : le vendeur demande sa réouverture.
+          || (isSeller() && request.resource.data.type == 'cash_reopen'
+              && request.resource.data.payload.sessionId == request.auth.uid + '_' + shopToday()
+              && exists(/databases/$(database)/documents/cashSessions/$(request.resource.data.payload.sessionId))
+              && get(/databases/$(database)/documents/cashSessions/$(request.resource.data.payload.sessionId)).data.status == 'closed')
           || (isManager() && request.resource.data.type == 'manager_change'
               && hasPerm(request.resource.data.payload.permission))
         )

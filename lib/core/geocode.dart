@@ -78,3 +78,28 @@ Future<AddressGuess?> _reverse(double lat, double lng, int zoom) async {
     return null;
   }
 }
+
+/// Coordonnées copiées de Google Maps (« -10.71, 25.46 ») ou lien contenant « @lat,lng » ou « q=lat,lng ».
+GeoPoint? parseCoordinates(String input) {
+  String text;
+  try {
+    text = Uri.decodeFull(input.trim());
+  } catch (_) {
+    text = input.trim();
+  }
+  const n = r'(-?\d{1,3}(?:\.\d+)?)';
+  for (final pattern in [
+    RegExp('@$n,\\s*$n'),
+    RegExp('[?&](?:q|query|ll|destination)=$n,\\s*$n'),
+    RegExp('!3d$n!4d$n'),
+    RegExp('^$n\\s*[,; ]\\s*$n\$'),
+  ]) {
+    final m = pattern.firstMatch(text);
+    if (m == null) continue;
+    final lat = double.tryParse(m.group(1)!);
+    final lng = double.tryParse(m.group(2)!);
+    if (lat == null || lng == null || lat.abs() > 90 || lng.abs() > 180) return null;
+    return (lat: lat, lng: lng, label: '');
+  }
+  return null;
+}

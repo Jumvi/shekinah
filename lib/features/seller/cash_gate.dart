@@ -90,7 +90,7 @@ class CashGate extends ConsumerWidget {
                   TillStep.canOpen => 'Arrivée pointée à ${shopTime(today.valueOrNull?.checkIn)}. '
                       'Une fois fermée, la caisse ne se rouvre que demain.',
                   _ => 'Fermée à ${shopTime(session.valueOrNull?.closedAt)}. Elle s’ouvrira demain après votre pointage. '
-                      'Seul le propriétaire peut la rouvrir aujourd’hui.',
+                      'Pour la rouvrir aujourd’hui (désordre, fermeture par erreur…), demandez-le au propriétaire ou au gérant.',
                 },
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: AppColors.muted),
@@ -102,6 +102,7 @@ class CashGate extends ConsumerWidget {
                   label: const Text('Aller à Ma présence'),
                 ),
               if (step == TillStep.canOpen) const _OpenButton(),
+              if (step == TillStep.closed && session.valueOrNull != null) CashReopenRequest(session: session.valueOrNull!),
             ]),
     );
   }
@@ -130,5 +131,126 @@ class _OpenButtonState extends ConsumerState<_OpenButton> {
               },
         icon: const Icon(Icons.lock_open),
         label: Text(busy ? 'Ouverture…' : 'Ouvrir ma caisse'),
+      );
+}
+
+/// Motifs proposés au vendeur pour rouvrir sa caisse le jour même.
+const cashReopenReasons = ['Désordre ou bagarre : boutique fermée', 'Caisse fermée par erreur', 'Autre'];
+
+/// Dernière demande de réouverture faite pour cette caisse (la liste est la plus récente d'abord).
+AppRequest? lastReopenRequest(List<AppRequest> mine, CashSession session) =>
+    mine.where((r) => r.type == 'cash_reopen' && r.payload['sessionId'] == session.id).firstOrNull;
+
+/// Caisse fermée : le vendeur demande sa réouverture ; le propriétaire ou un gérant autorisé décide.
+class CashReopenRequest extends ConsumerStatefulWidget {
+  const CashReopenRequest({super.key, required this.session});
+
+  final CashSession session;
+
+  @override
+  ConsumerState<CashReopenRequest> createState() => _CashReopenRequestState();
+}
+
+class _CashReopenRequestState extends ConsumerState<CashReopenRequest> {
+  bool busy = false;
+
+  Future<void> _ask() async {
+    final answer = await showDialog<({String reason, String note})>(context: context, builder: (_) => const _ReopenDialog());
+    if (answer == null || !mounted) return;
+    final (:reason, note: text) = answer;
+    final me = ref.read(meProvider);
+    setState(() => busy = true);
+    await runAction(
+      context,
+      () => ref.read(repositoryProvider).createRequest(
+            by: me,
+            type: 'cash_reopen',
+            summary: 'Rouvrir la caisse de ${me.name}',
+            payload: {'sessionId': widget.session.id, 'day': widget.session.day, 'reason': reason, 'note': text},
+          ),
+      success: 'Demande envoyée. Votre caisse se rouvrira dès qu’elle sera acceptée.',
+    );
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mine = ref.watch(myRequestsProvider).valueOrNull ?? const <AppRequest>[];
+    final last = lastReopenRequest(mine, widget.session);
+    final closedAt = widget.session.closedAt;
+    // Une demande faite avant la dernière fermeture concerne une réouverture déjà passée.
+    final current = last != null && (closedAt == null || last.createdAt == null || !last.createdAt!.isBefore(closedAt));
+    if (current && last.status == 'pending') {
+      return InfoNote(
+        text: 'Demande de réouverture envoyée à ${shopTime(last.createdAt)} : en attente du propriétaire ou du gérant. '
+            'Votre caisse se rouvrira ici dès qu’elle sera acceptée.',
+        tone: Tone.warning,
+      );
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+      if (current && last.status == 'rejected')
+        const InfoNote(text: 'Votre demande de réouverture a été refusée. Vous pouvez en refaire une en expliquant mieux.',
+            tone: Tone.danger),
+      OutlinedButton.icon(
+        onPressed: busy ? null : _ask,
+        icon: const Icon(Icons.lock_reset),
+        label: Text(busy ? 'Envoi…' : 'Demander la réouverture'),
+      ),
+    ]);
+  }
+}
+
+/// Motif de la demande ; le dialogue garde son champ jusqu'à la fin de son animation.
+class _ReopenDialog extends StatefulWidget {
+  const _ReopenDialog();
+
+  @override
+  State<_ReopenDialog> createState() => _ReopenDialogState();
+}
+
+class _ReopenDialogState extends State<_ReopenDialog> {
+  final note = TextEditingController();
+  String reason = cashReopenReasons.first;
+
+  @override
+  void dispose() {
+    note.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Demander la réouverture'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Le propriétaire ou le gérant reçoit la demande. S’il l’accepte, votre caisse se rouvre '
+                'et vous pourrez vendre de nouveau aujourd’hui.',
+                style: TextStyle(color: AppColors.muted, fontSize: 13)),
+            const SizedBox(height: 8),
+            RadioGroup<String>(
+              groupValue: reason,
+              onChanged: (v) => setState(() => reason = v ?? reason),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                for (final r in cashReopenReasons)
+                  RadioListTile<String>(value: r, contentPadding: EdgeInsets.zero, title: Text(r)),
+              ]),
+            ),
+            TextField(
+              controller: note,
+              maxLines: 2,
+              decoration: InputDecoration(labelText: reason == 'Autre' ? 'Expliquez (obligatoire)' : 'Précision (facultatif)'),
+              onChanged: (_) => setState(() {}),
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
+          TextButton(
+            onPressed: reason == 'Autre' && note.text.trim().isEmpty
+                ? null
+                : () => Navigator.pop(context, (reason: reason, note: note.text.trim())),
+            child: const Text('Envoyer la demande'),
+          ),
+        ],
       );
 }

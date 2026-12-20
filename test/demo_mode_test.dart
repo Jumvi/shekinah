@@ -369,16 +369,27 @@ void main() {
     await open('/seller/checkout');
     expect(find.text('Caisse fermée'), findsOneWidget);
 
-    // Le propriétaire voit la caisse fermée et la rouvre.
-    await demo.setView(demoUserId, Role.owner, null);
+    // Le vendeur demande la réouverture (désordre, fermeture par erreur).
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Demander la réouverture'));
     await tester.pumpAndSettle();
-    await open('/owner/cash');
-    expect(find.textContaining('Compte test'), findsWidgets);
-    await tester.tap(find.widgetWithText(TextButton, 'Rouvrir'));
+    await tester.tap(find.text('Caisse fermée par erreur'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(TextButton, 'Rouvrir').last);
+    await tester.tap(find.widgetWithText(TextButton, 'Envoyer la demande'));
     await tester.pumpAndSettle();
     ignoreOverflow();
+    expect(find.textContaining('en attente du propriétaire ou du gérant'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'Demander la réouverture'), findsNothing);
+
+    // Le propriétaire valide la demande : la caisse se rouvre.
+    await demo.setView(demoUserId, Role.owner, null);
+    await tester.pumpAndSettle();
+    await open('/owner/requests');
+    expect(find.text('CAISSE'), findsWidgets);
+    expect(find.textContaining('Caisse fermée par erreur'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Valider').first);
+    await tester.pumpAndSettle();
+    ignoreOverflow();
+    await open('/owner/cash');
     expect(find.text('Ouverte'), findsOneWidget);
     expect(find.text('CAISSE PAS OUVERTE'), findsOneWidget); // les autres vendeurs n'ont pas ouvert
     expect(find.text('Joël Kabeya'), findsOneWidget);
@@ -386,7 +397,25 @@ void main() {
     await demo.setView(demoUserId, Role.seller, 'kolwezi-centre');
     await tester.pumpAndSettle();
     await open('/seller/cash');
-    expect(find.textContaining('rouverte par le propriétaire'), findsOneWidget);
+    expect(find.textContaining('rouverte à'), findsOneWidget);
+
+    // Refermée, le propriétaire peut aussi la rouvrir directement depuis « Caisses ».
+    await tester.enterText(find.widgetWithText(TextField, 'Montant compté dans le tiroir'), '0');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Fermer la caisse'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Fermer la caisse'));
+    await tester.pumpAndSettle();
+    ignoreOverflow();
+    await demo.setView(demoUserId, Role.owner, null);
+    await tester.pumpAndSettle();
+    await open('/owner/cash');
+    await tester.tap(find.widgetWithText(TextButton, 'Rouvrir'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Rouvrir').last);
+    await tester.pumpAndSettle();
+    ignoreOverflow();
+    expect(find.text('Ouverte'), findsOneWidget);
   });
 
   testWidgets('adresse d’une boutique : listes préremplies, ville connue sans province', (tester) async {
@@ -720,6 +749,20 @@ void main() {
       await tester.pumpAndSettle();
       await open('/stock/product/piston');
       expect(find.byIcon(Icons.edit_outlined), findsNothing);
+      expect(find.text('Modifier la fiche'), findsNothing);
+
+      // Propriétaire : modifie toute la fiche du produit depuis un seul formulaire.
+      await demo.setView(demoUserId, Role.owner, null);
+      await tester.pumpAndSettle();
+      await open('/owner/stock/product/piston');
+      await tap(find.text('Modifier la fiche'));
+      expect(find.text('Enregistrer les modifications'), findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextFormField, 'Nom du produit'), 'Piston renforcé');
+      await tester.enterText(find.widgetWithText(TextFormField, 'Référence (facultatif)'), 'PR-150');
+      await tester.pumpAndSettle();
+      await tap(find.text('Enregistrer les modifications'));
+      expect(find.text('Piston renforcé'), findsWidgets);
+      expect(find.textContaining('réf. PR-150'), findsOneWidget);
 
       // Propriétaire : tout est là, puis le compteur revient à zéro.
       await demo.setView(demoUserId, Role.owner, null);

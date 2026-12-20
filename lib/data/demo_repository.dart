@@ -346,6 +346,30 @@ class DemoRepository implements Repository {
       });
 
   @override
+  Future<void> updateProduct(Product before, Product after, {Uint8List? photo}) => _change(() {
+        final current = _products[before.id]!;
+        String? photoUrl;
+        if (photo != null) {
+          final id = _id('photo');
+          _photos[id] = photo;
+          photoUrl = '$firestorePhotoPrefix$id';
+        }
+        _products[before.id] = Product(
+          id: current.id,
+          name: after.name,
+          reference: after.reference,
+          engine: after.engine,
+          brand: after.brand,
+          category: after.category,
+          price: after.price,
+          avgCost: current.avgCost,
+          totalQty: current.totalQty,
+          photoUrl: photoUrl ?? current.photoUrl,
+          active: current.active,
+        );
+      });
+
+  @override
   Future<void> setPrice(String productId, double price) =>
       _change(() => _products[productId] = _copyProduct(_products[productId]!, price: price));
 
@@ -772,6 +796,11 @@ class DemoRepository implements Repository {
             SaleLine(productId: p['inProductId'], name: p['inName'], qty: -(p['inQty'] as int), unitPrice: p['inPrice']),
             SaleLine(productId: p['outProductId'], name: p['outName'], qty: p['outQty'], unitPrice: p['outPrice']),
           ]);
+        } else if (approve && r.type == 'cash_reopen') {
+          final till = _cashSessions[p['sessionId']];
+          if (till == null || till.isOpen) throw 'Cette caisse n’est pas fermée.';
+          if (till.day != shopDay(DateTime.now())) throw 'Cette caisse n’est pas celle d’aujourd’hui.';
+          _cashSessions[till.id] = till.reopen(DateTime.now());
         } else if (approve && p['action'] == 'setPrice') {
           _products[p['productId']] = _copyProduct(_products[p['productId']]!, price: p['price']);
         } else if (approve && p['action'] == 'createProduct') {

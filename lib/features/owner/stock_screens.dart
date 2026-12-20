@@ -254,6 +254,8 @@ class ProductDetailScreen extends ConsumerWidget {
     final qtyByShop = {for (final l in stock) l.shopId: l.qty};
     // Le magasinier consulte ; le gérant corrige la boutique qu'il a ouverte.
     final canEdit = me.isOwner || me.role == Role.manager;
+    // Toute la fiche : le propriétaire, ou le gérant autorisé à ajouter des produits.
+    final canEditSheet = me.can(ManagerPermission.createProduct);
 
     return Scaffold(
       appBar: appBar('Fiche produit', subtitle: product.valueOrNull?.name),
@@ -267,7 +269,7 @@ class ProductDetailScreen extends ConsumerWidget {
                 borderRadius: BorderRadius.circular(12),
                 child: AspectRatio(aspectRatio: 16 / 9, child: ProductPhoto(p.photoUrl!)),
               ),
-            if (canEdit)
+            if (canEdit && !canEditSheet)
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
@@ -277,6 +279,15 @@ class ProductDetailScreen extends ConsumerWidget {
                 ),
               ),
             const SizedBox(height: 12),
+            if (canEditSheet && p.photoUrl == null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => _changePhoto(context, ref, p),
+                  icon: const Icon(Icons.photo_camera_outlined),
+                  label: const Text('Ajouter une photo'),
+                ),
+              ),
             AppCard(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(p.name, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
@@ -293,10 +304,17 @@ class ProductDetailScreen extends ConsumerWidget {
                   ValueRow('Marge par pièce', '${money(p.margin)} (${percent(p.marginRate)})',
                       valueColor: p.margin >= 0 ? AppColors.success : AppColors.danger),
                 ],
-                if (me.can(ManagerPermission.setPrice)) ...[
-                  const SizedBox(height: 8),
-                  OutlinedButton(onPressed: () => showSetPriceDialog(context, ref, p), child: const Text('Modifier le prix')),
-                ],
+                const SizedBox(height: 8),
+                Wrap(spacing: 8, runSpacing: 8, children: [
+                  if (canEditSheet)
+                    FilledButton.icon(
+                      onPressed: () => openProductEdit(context, p),
+                      icon: const Icon(Icons.edit_note),
+                      label: const Text('Modifier la fiche'),
+                    ),
+                  if (me.can(ManagerPermission.setPrice))
+                    OutlinedButton(onPressed: () => showSetPriceDialog(context, ref, p), child: const Text('Modifier le prix')),
+                ]),
               ]),
             ),
           ]);
@@ -353,6 +371,10 @@ class ProductDetailScreen extends ConsumerWidget {
     );
   }
 }
+
+/// Ouvre le formulaire de la fiche, pré-rempli.
+Future<void> openProductEdit(BuildContext context, Product p) => Navigator.of(context)
+    .push(MaterialPageRoute<void>(builder: (_) => ProductFormScreen.edit(existing: p)));
 
 Future<void> _changePhoto(BuildContext context, WidgetRef ref, Product p) async {
   final picked = await pickProductPhoto(context);
@@ -510,13 +532,19 @@ Future<void> showSetPriceDialog(BuildContext context, WidgetRef ref, Product p) 
 // ---------------------------------------------------------------------------
 
 class ProductFormScreen extends ConsumerStatefulWidget {
-  const ProductFormScreen({super.key}) : draft = null;
+  const ProductFormScreen({super.key})
+      : draft = null,
+        existing = null;
+
+  /// Modifier la fiche d'un produit du catalogue : mêmes champs, pré-remplis, et la photo.
+  const ProductFormScreen.edit({super.key, required Product this.existing}) : draft = null;
 
   /// Pour une commande : demande aussi la quantité et le prix d'achat, puis rend la ligne
   /// complétée sans rien enregistrer.
-  const ProductFormScreen.forOrder({super.key, required OrderDraftLine this.draft});
+  const ProductFormScreen.forOrder({super.key, required OrderDraftLine this.draft}) : existing = null;
 
   final OrderDraftLine? draft;
+  final Product? existing;
 
   @override
   ConsumerState<ProductFormScreen> createState() => _ProductFormScreenState();
@@ -538,9 +566,18 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   @override
   void initState() {
     super.initState();
+    String? known(String s) => s.isEmpty ? null : s;
+    if (widget.existing case final e?) {
+      _name.text = e.name;
+      _ref.text = e.reference;
+      _price.text = amountInput(e.price);
+      engine = known(e.engine);
+      brand = known(e.brand);
+      category = known(e.category);
+      return;
+    }
     final d = widget.draft;
     if (d == null) return;
-    String? known(String s) => s.isEmpty ? null : s;
     _name.text = d.product.name;
     _ref.text = d.product.reference;
     if (d.product.price > 0) _price.text = amountInput(d.product.price);
@@ -595,6 +632,30 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
     );
     final bytes = await photo?.readAsBytes();
     if (!mounted) return;
+    if (widget.existing case final before?) {
+      // Sans le droit de fixer le prix, le prix reste celui du catalogue.
+      final price = ref.read(meProvider).can(ManagerPermission.setPrice) ? p.price : before.price;
+      final after = Product(
+          id: before.id,
+          name: p.name,
+          reference: p.reference,
+          engine: p.engine,
+          brand: p.brand,
+          category: p.category,
+          // Prix inchangé à l'écran : on garde la valeur exacte du catalogue (pas l'arrondi affiché).
+          price: amountInput(price) == amountInput(before.price) ? before.price : price,
+          avgCost: before.avgCost,
+          totalQty: before.totalQty);
+      final ok = await runAction(
+        context,
+        () => ref.read(repositoryProvider).updateProduct(before, after, photo: bytes),
+        success: 'Fiche du produit enregistrée.',
+      );
+      if (!mounted) return;
+      setState(() => busy = false);
+      if (ok) Navigator.of(context).pop();
+      return;
+    }
     final draft = widget.draft;
     if (draft != null) {
       Navigator.pop(
@@ -626,8 +687,10 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
     final catalog = ref.watch(catalogProvider).valueOrNull ?? const Catalog(engines: [], brands: [], categories: []);
     final forOrder = widget.draft != null;
     final name = normalizeProductName(_name.text);
+    final editing = widget.existing;
+    final canPrice = editing == null || ref.watch(meProvider).can(ManagerPermission.setPrice);
     final duplicate = (ref.watch(productsProvider).valueOrNull ?? const <Product>[])
-        .where((p) => normalizeProductName(p.name) == name)
+        .where((p) => p.id != editing?.id && normalizeProductName(p.name) == name)
         .firstOrNull;
     final price = parseAmount(_price.text) ?? 0;
     final cost = parseAmount(_cost.text) ?? 0;
@@ -649,9 +712,11 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
     }
 
     return Scaffold(
-      appBar: forOrder
-          ? appBar('Nouveau produit à commander', subtitle: 'Il entre au catalogue à l’envoi de la commande')
-          : appBar('Ajouter un produit', subtitle: 'Prix unique pour toutes les boutiques'),
+      appBar: editing != null
+          ? appBar('Modifier la fiche', subtitle: editing.name)
+          : forOrder
+              ? appBar('Nouveau produit à commander', subtitle: 'Il entre au catalogue à l’envoi de la commande')
+              : appBar('Ajouter un produit', subtitle: 'Prix unique pour toutes les boutiques'),
       body: Form(
         key: _form,
         child: PageBody(maxWidth: 640, children: [
@@ -667,7 +732,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
           if (duplicate != null)
             InfoNote(
               text: '« ${duplicate.name} » existe déjà au catalogue (${duplicate.subtitle}, ${money(duplicate.price)}). '
-                  'Si c’est la même pièce, revenez en arrière et choisissez-la dans le catalogue.',
+                  '${editing != null ? 'Vérifiez qu’il ne s’agit pas de la même pièce.' : 'Si c’est la même pièce, revenez en arrière et choisissez-la dans le catalogue.'}',
               tone: Tone.warning,
             ),
           TextFormField(
@@ -693,13 +758,25 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
               onChanged: (_) => setState(() {}),
             ),
           ],
-          TextFormField(
-            controller: _price,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(labelText: 'Prix de vente (toutes boutiques)', suffixText: 'USD'),
-            validator: (v) => (parseAmount(v ?? '') ?? 0) <= 0 ? 'Prix obligatoire' : null,
-            onChanged: (_) => setState(() {}),
-          ),
+          if (canPrice)
+            TextFormField(
+              controller: _price,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: 'Prix de vente (toutes boutiques)',
+                suffixText: 'USD',
+                helperText: editing == null ? null : 'Le nouveau prix s’applique tout de suite dans toutes les boutiques.',
+              ),
+              validator: (v) => (parseAmount(v ?? '') ?? 0) <= 0 ? 'Prix obligatoire' : null,
+              onChanged: (_) => setState(() {}),
+            )
+          else
+            ValueRow('Prix de vente (fixé par le propriétaire)', money(editing.price)),
+          if (editing?.photoUrl != null && photo == null)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: SizedBox(height: 160, child: ProductPhoto(editing!.photoUrl!)),
+            ),
           if (forOrder && price > 0 && cost > 0 && qty > 0)
             AppCard(
               child: Column(children: [
@@ -712,7 +789,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
             icon: const Icon(Icons.photo_camera_outlined),
             label: Text(photo != null
                 ? 'Photo : ${photo!.name}'
-                : widget.draft?.photo != null
+                : widget.draft?.photo != null || editing?.photoUrl != null
                     ? 'Changer la photo'
                     : 'Ajouter une photo (facultatif)'),
             onPressed: () async {
@@ -722,11 +799,17 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
           ),
           if (engine == null || brand == null || category == null)
             const InfoNote(text: 'Choisissez l’engin, la marque et la catégorie.', tone: Tone.warning),
-          if (!forOrder)
+          if (!forOrder && editing == null)
             const InfoNote(text: 'Le stock se remplit ensuite par une entrée de stock dans chaque boutique.'),
+          if (editing != null)
+            const InfoNote(text: 'Les quantités ne changent pas ici : utilisez le crayon à côté de chaque boutique sur la fiche.'),
           FilledButton(
             onPressed: busy || engine == null || brand == null || category == null ? null : _save,
-            child: Text(forOrder ? 'Mettre dans la commande' : 'Enregistrer le produit'),
+            child: Text(forOrder
+                ? 'Mettre dans la commande'
+                : editing != null
+                    ? 'Enregistrer les modifications'
+                    : 'Enregistrer le produit'),
           ),
         ]),
       ),

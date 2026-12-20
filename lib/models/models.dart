@@ -1185,7 +1185,7 @@ class AppRequest {
   /// Compte qui a fait la demande.
   final String createdBy;
 
-  /// return · exchange · debt · manager_change
+  /// return · exchange · debt · manager_change · cash_reopen
   final String type;
 
   /// pending · approved · rejected
@@ -1201,6 +1201,7 @@ class AppRequest {
         'exchange' => 'ÉCHANGE',
         'debt' => 'DETTE',
         'manager_change' => 'GÉRANT',
+        'cash_reopen' => 'CAISSE',
         _ => type.toUpperCase(),
       };
 

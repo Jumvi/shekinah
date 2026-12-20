@@ -385,6 +385,15 @@ export const decideRequest = onCall(async (req) => {
     // Lectures avant écritures (règle des transactions Firestore).
     let saleSnap: DocumentSnapshot | null = null;
     if (r.type === 'debt') saleSnap = await tx.get(db.collection('sales').doc(p.saleId));
+    let tillSnap: DocumentSnapshot | null = null;
+    if (r.type === 'cash_reopen' && approve) {
+      // Seule la caisse du vendeur qui demande, et seulement celle d'aujourd'hui.
+      const expected = `${r.createdBy}_${attendance.shopDay(Date.now())}`;
+      if (p.sessionId !== expected) throw new HttpsError('failed-precondition', 'Cette caisse n’est pas celle d’aujourd’hui.');
+      tillSnap = await tx.get(db.collection('cashSessions').doc(expected));
+      if (!tillSnap.exists) throw new HttpsError('not-found', 'Caisse introuvable.');
+      if (tillSnap.get('status') !== 'closed') throw new HttpsError('failed-precondition', 'Cette caisse est déjà ouverte.');
+    }
 
     if (approve) {
       if (r.type === 'return') {
@@ -422,6 +431,14 @@ export const decideRequest = onCall(async (req) => {
       } else if (r.type === 'debt') {
         if (!saleSnap?.exists) throw new HttpsError('not-found', 'Vente à crédit introuvable.');
         tx.update(saleSnap.ref, {status: 'completed', debt: {status: 'open', amount: saleSnap.get('total'), paid: 0}});
+      } else if (r.type === 'cash_reopen') {
+        tx.update(tillSnap!.ref, {
+          status: 'open',
+          reopenCount: Number(tillSnap!.get('reopenCount') ?? 0) + 1,
+          reopenedBy: owner.uid,
+          reopenedAt: FieldValue.serverTimestamp(),
+          reopenRequest: requestId,
+        });
       } else if (r.type === 'manager_change') {
         if (p.action === 'createProduct') {
           const prod = p.product ?? {};

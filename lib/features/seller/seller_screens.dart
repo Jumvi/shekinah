@@ -11,6 +11,7 @@ import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
 import '../owner/requests_screen.dart' show requestTone;
+import 'cash_gate.dart' show CashReopenRequest;
 import '../../core/currency.dart';
 
 // ---------------------------------------------------------------------------
@@ -96,7 +97,7 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
         content: Text('Attendu ${money(t.expected)} · compté ${money(counted)}'
             '${gap.abs() >= 0.01 ? ' · écart ${money(gap)}' : ''}.\n\n'
             'Après la fermeture, plus aucune vente, dépense ni encaissement aujourd’hui : '
-            'la caisse ne se rouvre que demain (ou par le propriétaire).'),
+            'si elle doit être rouverte aujourd’hui, faites une demande au propriétaire ou au gérant.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
           TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Fermer la caisse')),
@@ -145,9 +146,10 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
                 ? 'Caisse fermée à ${shopTime(session.closedAt)} : compté ${money(session.counted)}, '
                     'écart ${money(session.gap)}. Elle s’ouvrira demain après votre pointage.'
                 : 'Caisse ouverte depuis ${shopTime(session.openedAt)}'
-                    '${session.reopenCount > 0 ? ' (rouverte par le propriétaire à ${shopTime(session.reopenedAt)})' : ''}.',
+                    '${session.reopenCount > 0 ? ' (rouverte à ${shopTime(session.reopenedAt)})' : ''}.',
             tone: closed ? Tone.warning : Tone.success,
           ),
+        if (session != null && closed) CashReopenRequest(session: session),
         AppCard(
           child: Column(children: [
             ValueRow('Ventes en espèces', money(t.salesCash)),
@@ -163,7 +165,7 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
             style: TextStyle(color: AppColors.muted, fontSize: 13)),
         if (pendingDebts > 0) InfoNote(text: '$pendingDebts dette(s) en attente de confirmation du propriétaire.', tone: Tone.warning),
         if (pending.isNotEmpty) ...[
-          const SectionTitle('En attente du propriétaire'),
+          const SectionTitle('En attente de validation'),
           AppCard(
             child: Column(children: [
               for (final r in pending) ValueRow('${r.typeLabel} · ${r.summary}', r.statusLabel, valueColor: AppColors.warning),

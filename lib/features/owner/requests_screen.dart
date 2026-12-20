@@ -12,6 +12,7 @@ Tone requestTone(String type) => switch (type) {
       'return' => Tone.info,
       'debt' => Tone.warning,
       'exchange' => Tone.neutral,
+      'cash_reopen' => Tone.danger,
       _ => Tone.success,
     };
 
@@ -32,6 +33,10 @@ String requestDetail(AppRequest r) {
       if (p['action'] == 'setPrice') return 'Nouveau prix proposé : ${money((p['price'] as num?) ?? 0)}';
       final prod = (p['product'] as Map?) ?? const {};
       return 'Nouveau produit · ${prod['brand'] ?? ''} · ${prod['category'] ?? ''} · prix proposé ${money((prod['price'] as num?) ?? 0)}';
+    case 'cash_reopen':
+      final note = '${p['note'] ?? ''}'.trim();
+      return 'Motif : ${p['reason'] ?? 'non précisé'}${note.isEmpty ? '' : ' · $note'}\n'
+          'Valider rouvre la caisse du vendeur pour aujourd’hui ; il devra la refermer et la recompter.';
     default:
       return '';
   }
@@ -110,13 +115,14 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen> {
           ];
           return PageBody(children: [
             ChoiceRow<String?>(
-              options: [null, 'return', 'debt', 'exchange', if (me.isOwner) 'manager_change'],
+              options: [null, 'cash_reopen', 'return', 'debt', 'exchange', if (me.isOwner) 'manager_change'],
               selected: type,
               label: (t) => switch (t) {
                 null => 'Toutes',
                 'return' => 'Retours',
                 'debt' => 'Dettes',
                 'exchange' => 'Échanges',
+                'cash_reopen' => 'Caisses',
                 _ => 'Gérant',
               },
               onSelected: (t) => setState(() => type = t),

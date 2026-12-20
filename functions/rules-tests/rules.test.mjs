@@ -99,6 +99,19 @@ test('fermée, la caisse bloque tout jusqu’au lendemain ; le vendeur ne peut p
   assert.equal(await close('vendeur'), false);
 });
 
+test('caisse fermée : le vendeur demande sa réouverture, seulement pour sa caisse du jour', async () => {
+  const ask = (uid, sessionId, shopId = 's1') => add(uid, 'requests', {
+    type: 'cash_reopen', status: 'pending', shopId, createdBy: uid, createdByName: uid,
+    summary: 'Rouvrir la caisse', payload: {sessionId, day, reason: 'Caisse fermée par erreur', note: ''}, createdAt: SERVER_TIME,
+  });
+  assert.equal(await ask('vendeur', till), true);
+  assert.equal(await ask('vendeur', 'vendeur_2020-01-01'), false);
+  assert.equal(await ask('tardif', till), false);
+  assert.equal(await ask('gerant', `gerant_${day}`), false);
+  // Caisse jamais ouverte (ou encore ouverte) : rien à rouvrir.
+  assert.equal(await ask('sanspointage', `sanspointage_${day}`), false);
+});
+
 test('seul le propriétaire rouvre, et la réouverture est comptée', async () => {
   const reopen = (uid, count) => write(uid, `cashSessions/${till}`, {
     status: 'open', reopenCount: count, reopenedBy: uid, reopenedAt: SERVER_TIME,
@@ -117,6 +130,19 @@ test('hors des heures de caisse fixées par le propriétaire, l’ouverture est 
     shops: {s1: {...allDay.default, cashOpen: '00:00', cashClose: '23:59'}},
   });
   assert.equal(await open('tardif'), true);
+});
+
+test('fiche produit : le propriétaire modifie tout, le gérant autorisé les informations, pas le coût', async () => {
+  await write(null, 'users/gerantfiche', {role: 'manager', shopId: 's1', active: true, name: 'g', permissions: ['createProduct']});
+  await write(null, 'products/fiche', {name: 'Chaîne', reference: '', engine: 'Moto', brand: 'TVS', category: 'Transmission', price: 12, avgCost: 8, totalQty: 3});
+  const change = (uid, data) => write(uid, 'products/fiche', {...data, updatedAt: SERVER_TIME}, 'update');
+  assert.equal(await change('patron', {name: 'Chaîne 428', reference: 'C-428', price: 13}), true);
+  assert.equal(await change('patron', {avgCost: 1}), false);
+  assert.equal(await change('gerantfiche', {name: 'Chaîne 428H', brand: 'Bajaj'}), true);
+  assert.equal(await change('gerantfiche', {name: ''}), false);
+  assert.equal(await change('gerantfiche', {price: 1}), false);
+  assert.equal(await change('gerant', {name: 'Autre'}), false);
+  assert.equal(await change('vendeur', {name: 'Autre'}), false);
 });
 
 test('un compte désactivé ne lit plus rien et n’écrit plus rien', async () => {

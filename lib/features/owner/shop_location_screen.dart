@@ -213,6 +213,9 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
     _say('Zone trouvée : ${found.label}. Touchez la carte pour placer le point exactement sur la boutique.');
   }
 
+  /// Échecs où réessayer avec le réseau ne servirait à rien.
+  static const _final = {LocationIssue.blocked, LocationIssue.denied, LocationIssue.insecure, LocationIssue.serviceOff};
+
   static double _zoomFor(double gps) => gps <= 100 ? 17 : (gps <= 1000 ? 15 : 12);
 
   /// La position s'affine pendant quelques secondes : le point et son cercle suivent sur la carte.
@@ -221,11 +224,11 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
     final device = ref.read(punchDeviceProvider);
     setState(() => locating = true);
     _say('Autorisation de la position…');
-    final issue = await device.locationAccess();
+    final access = await device.locationAccess();
     if (!mounted) return;
-    if (issue != null) {
+    if (access != null) {
       setState(() => locating = false);
-      return _say(_issueText(issue), Tone.danger);
+      return _say(_problemText(access), Tone.danger);
     }
     _say('Mesure de la position… Restez immobile, de préférence dehors ou près d’une fenêtre.');
 
@@ -236,6 +239,7 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
     }
 
     PunchPosition? best;
+    Object? failure;
     var idle = Timer(const Duration(seconds: 15), finish); // première position : un peu plus de temps
     final limit = Timer(const Duration(seconds: 30), finish);
     final sub = device.watchPosition().listen((p) {
@@ -252,7 +256,10 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
       if (p.accuracy <= 20) return finish();
       idle.cancel();
       idle = Timer(const Duration(seconds: 8), finish);
-    }, onError: (Object _) => finish(), onDone: finish);
+    }, onError: (Object e) {
+      failure ??= e;
+      finish();
+    }, onDone: finish);
     await done.future;
     idle.cancel();
     limit.cancel();
@@ -261,31 +268,69 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
     _measuring = null;
     if (_manual) return setState(() => locating = false);
 
+    // Accès refusé ou site non sûr : inutile d'insister, on dit pourquoi.
+    final refused = failure == null ? null : locationProblemOf(failure!);
+    if (best == null && refused != null && _final.contains(refused.issue)) {
+      setState(() => locating = false);
+      return _say(_problemText(refused), Tone.danger);
+    }
     // Pas de réponse du GPS : position approximative (réseau), signalée comme telle.
-    best ??= await device.roughPosition();
+    LocationProblem? problem = refused;
+    if (best == null) {
+      final rough = await device.roughPosition();
+      best = rough.position;
+      problem = rough.problem ?? problem;
+    }
     if (!mounted) return;
     setState(() => locating = false);
     final found = best;
     if (found == null) {
       return _say(
-          'Aucune position reçue. Vérifiez que la localisation est activée, sortez ou approchez-vous d’une fenêtre, '
-          'puis réessayez. Vous pouvez aussi toucher la carte sur la boutique.',
+          problem != null
+              ? _problemText(problem)
+              : 'Aucune position reçue. Vérifiez que la localisation est activée, sortez ou approchez-vous d’une fenêtre, '
+                  'puis réessayez. Vous pouvez aussi toucher la carte sur la boutique ou coller des coordonnées.',
           Tone.warning);
     }
     _place(LatLng(found.lat, found.lng), gps: found.accuracy);
   }
 
-  String _issueText(LocationIssue issue) => switch (issue) {
-        LocationIssue.serviceOff =>
-          'La localisation de l’appareil est éteinte. Activez-la (« Position » dans les réglages rapides), puis réessayez.',
-        LocationIssue.denied => 'Vous avez refusé l’accès à la position. Touchez de nouveau « Je suis sur place » '
-            'et choisissez « Autoriser ».',
-        LocationIssue.blocked => kIsWeb
-            ? 'La position est bloquée pour ce site. Touchez le cadenas (ou ⓘ) à gauche de l’adresse du site, '
-                'mettez « Position » sur « Autoriser », rechargez la page, puis réessayez.'
-            : 'La position est bloquée pour l’application. Ouvrez Réglages › Applications › La Shekinah GFS › '
-                'Autorisations › Position › « Autoriser », puis réessayez.',
-      };
+  /// Raison précise, avec où régler, et le détail technique s'il y en a un.
+  String _problemText(LocationProblem p) {
+    const browserTip = 'Si le site est déjà autorisé, c’est l’appareil qui bloque le navigateur : '
+        'Mac › Réglages Système › Confidentialité et sécurité › Service de localisation › activez-le, et votre navigateur ; '
+        'Windows › Paramètres › Confidentialité › Localisation ; '
+        'Android › Paramètres › Applications › Chrome › Autorisations › Position › Autoriser ; '
+        'iPhone › Réglages › Confidentialité › Service de localisation › Sites Safari › « Lorsque l’app est active ».';
+    const fallback = 'Vous pouvez aussi toucher la carte sur la boutique ou « Coller des coordonnées ».';
+    final text = switch (p.issue) {
+      LocationIssue.serviceOff =>
+        'La localisation de l’appareil est éteinte. Activez-la (« Position » dans les réglages rapides), puis réessayez.',
+      LocationIssue.denied => 'L’accès à la position n’a pas été accordé. Touchez de nouveau « Je suis sur place » '
+          'et choisissez « Autoriser ».',
+      LocationIssue.blocked => kIsWeb
+          ? 'Le navigateur n’a pas donné la position. Touchez le cadenas (ou ⓘ) à gauche de l’adresse du site, '
+              'mettez « Position » sur « Autoriser », rechargez la page, puis réessayez. $browserTip'
+          : 'La position est bloquée pour l’application. Ouvrez Réglages › Applications › La Shekinah GFS › '
+              'Autorisations › Position › « Autoriser », puis réessayez.',
+      LocationIssue.insecure => 'Ce site est ouvert sans « https » : le navigateur interdit alors la position. '
+          'Ouvrez l’adresse officielle qui commence par https://.',
+      LocationIssue.unavailable => 'L’appareil n’arrive pas à se situer (ni GPS, ni wifi, ni réseau). '
+          'Activez la localisation et le wifi, approchez-vous d’une fenêtre, puis réessayez. $fallback',
+      LocationIssue.timeout => 'La position n’est pas arrivée à temps. Approchez-vous d’une fenêtre ou sortez, puis réessayez. '
+          '$fallback',
+      LocationIssue.failed => 'La position n’a pas pu être obtenue. $fallback',
+    };
+    return p.detail == null ? text : '$text\n(Détail technique : ${p.detail})';
+  }
+
+  Future<void> _pasteCoordinates() async {
+    final value = await showDialog<LatLng>(context: context, builder: (_) => const _CoordinatesDialog());
+    if (value == null || !mounted) return;
+    _stopMeasuring();
+    _manual = true;
+    _place(value);
+  }
 
   Future<void> _save() async {
     final radius = int.tryParse(_radius.text.trim());
@@ -385,6 +430,11 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
               icon: const Icon(Icons.my_location),
               label: Text(locating ? 'Mesure de la position…' : 'Je suis sur place : ma position'),
             ),
+          OutlinedButton.icon(
+            onPressed: _pasteCoordinates,
+            icon: const Icon(Icons.pin_drop_outlined),
+            label: const Text('Coller des coordonnées'),
+          ),
           OutlinedButton.icon(
             onPressed: searching ? null : _search,
             icon: const Icon(Icons.travel_explore),
@@ -494,6 +544,55 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
               'rayon ${integer(widget.shop.radius)} m',
               style: const TextStyle(color: AppColors.muted, fontSize: 12)),
       ]),
+    );
+  }
+}
+
+/// Coordonnées ou lien Google Maps ; le dialogue garde son champ jusqu'à la fin de son animation.
+class _CoordinatesDialog extends StatefulWidget {
+  const _CoordinatesDialog();
+
+  @override
+  State<_CoordinatesDialog> createState() => _CoordinatesDialogState();
+}
+
+class _CoordinatesDialogState extends State<_CoordinatesDialog> {
+  final controller = TextEditingController();
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final parsed = parseCoordinates(controller.text);
+    return AlertDialog(
+      title: const Text('Coller des coordonnées'),
+      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Dans Google Maps, appuyez longuement sur la boutique : les coordonnées s’affichent '
+            '(par exemple -10.716700, 25.466700). Copiez-les, ou copiez le lien partagé, et collez ici.',
+            style: TextStyle(color: AppColors.muted, fontSize: 13)),
+        const SizedBox(height: 12),
+        TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(
+            labelText: 'Coordonnées ou lien',
+            hintText: '-10.716700, 25.466700',
+            errorText: controller.text.trim().isNotEmpty && parsed == null ? 'Coordonnées non reconnues' : null,
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
+        TextButton(
+          onPressed: parsed == null ? null : () => Navigator.pop(context, LatLng(parsed.lat, parsed.lng)),
+          child: const Text('Placer la boutique ici'),
+        ),
+      ],
     );
   }
 }

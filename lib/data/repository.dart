@@ -413,6 +413,23 @@ class Repository {
     return (doc.data()?['data'] as Blob?)?.bytes;
   }
 
+  /// Fiche produit modifiée : nom, référence, engin, marque, catégorie ; prix et photo s'ils changent.
+  /// Trois écritures séparées, car le gérant n'a souvent le droit que sur une partie (voir firestore.rules).
+  Future<void> updateProduct(Product before, Product after, {Uint8List? photo}) async {
+    final info = {
+      if (after.name != before.name) 'name': after.name,
+      if (after.reference != before.reference) 'reference': after.reference,
+      if (after.engine != before.engine) 'engine': after.engine,
+      if (after.brand != before.brand) 'brand': after.brand,
+      if (after.category != before.category) 'category': after.category,
+    };
+    if (info.isNotEmpty) {
+      await _c('products').doc(before.id).update({...info, 'updatedAt': FieldValue.serverTimestamp()});
+    }
+    if (after.price != before.price) await setPrice(before.id, after.price);
+    if (photo != null) await setProductPhoto(before, photo);
+  }
+
   Future<void> setPrice(String productId, double price) =>
       _c('products').doc(productId).update({'price': price, 'updatedAt': FieldValue.serverTimestamp()});
 

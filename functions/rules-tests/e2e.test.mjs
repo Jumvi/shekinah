@@ -144,3 +144,44 @@ test('le propriétaire change un vendeur de boutique, puis désactive son compte
   await assert.rejects(call('setUserActive', other, {uid: 'vendeur', active: false}));
   assert.equal((await get('users/vendeur')).shopId, 's1');
 });
+
+test('caisse fermée : réouverture sur demande, validée par un gérant autorisé de la boutique', async () => {
+  const till = `vendeur_${day}`;
+  assert.equal((await get(`cashSessions/${till}`)).status, 'closed');
+  const ask = (id) => write(null, `requests/${id}`, {
+    type: 'cash_reopen', status: 'pending', shopId: 's1', createdBy: 'vendeur', createdByName: 'Vendeur',
+    summary: 'Rouvrir la caisse de Vendeur', payload: {sessionId: till, day, reason: 'Désordre ou bagarre : boutique fermée', note: ''},
+    createdAt: new Date(),
+  });
+  const manager = async (email, shopId, permissions) => {
+    const uid = await signUp(email, 'motdepasse9');
+    await write(null, `users/${uid}`, {role: 'manager', shopId, shopIds: [shopId], active: true, name: email, permissions});
+    return signIn(email, 'motdepasse9');
+  };
+  const plain = await manager('gerant-simple@exemple.com', 's1', []);
+  const elsewhere = await manager('gerant-manika@exemple.com', 's2', ['approveRequests']);
+  const allowed = await manager('gerant-centre@exemple.com', 's1', ['approveRequests']);
+
+  await ask('reouverture1');
+  await assert.rejects(call('decideRequest', plain, {requestId: 'reouverture1', approve: true}));
+  await assert.rejects(call('decideRequest', elsewhere, {requestId: 'reouverture1', approve: true}), /boutique/);
+  assert.equal((await get(`cashSessions/${till}`)).status, 'closed');
+
+  await call('decideRequest', allowed, {requestId: 'reouverture1', approve: true});
+  const reopened = await get(`cashSessions/${till}`);
+  assert.equal(reopened.status, 'open');
+  assert.equal(reopened.reopenCount, 1);
+  assert.equal(reopened.reopenRequest, 'reouverture1');
+  assert.equal((await get('requests/reouverture1')).status, 'approved');
+  assert.equal(await sale(), true, 'le vendeur vend de nouveau');
+
+  // Déjà ouverte : une seconde demande ne peut pas être appliquée.
+  await ask('reouverture2');
+  await assert.rejects(call('decideRequest', allowed, {requestId: 'reouverture2', approve: true}), /déjà ouverte/);
+
+  // Refermée puis demande rejetée : elle reste fermée.
+  await write(null, `cashSessions/${till}`, {status: 'closed'}, 'update');
+  await call('decideRequest', allowed, {requestId: 'reouverture2', approve: false});
+  assert.equal((await get('requests/reouverture2')).status, 'rejected');
+  assert.equal((await get(`cashSessions/${till}`)).status, 'closed');
+});

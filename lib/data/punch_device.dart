@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -16,12 +17,44 @@ enum LocationIssue {
   /// Localisation de l'appareil éteinte.
   serviceOff,
 
-  /// Refusée cette fois-ci : on peut redemander.
+  /// Refusée cette fois-ci : on peut redemander (application installée).
   denied,
 
-  /// Refusée pour de bon : à rétablir dans les réglages du navigateur ou du téléphone.
+  /// Refusée pour de bon : à rétablir dans les réglages du navigateur, du système ou du téléphone.
   blocked,
+
+  /// Site ouvert sans https : le navigateur interdit la position.
+  insecure,
+
+  /// L'appareil n'arrive pas à se situer (pas de GPS, wifi ni réseau utilisable).
+  unavailable,
+
+  /// Pas de réponse à temps.
+  timeout,
+
+  /// Autre erreur : le détail technique est gardé pour la diagnostiquer.
+  failed,
 }
+
+/// Raison précise d'un échec de position, avec le message technique quand il y en a un.
+typedef LocationProblem = ({LocationIssue issue, String? detail});
+
+/// Traduit une erreur de position en raison, au lieu de tout appeler « refusé ».
+LocationProblem locationProblemOf(Object error) {
+  String? text(String? m) => m == null || m.trim().isEmpty ? null : m.trim();
+  return switch (error) {
+    // Sur le web, un refus vient du site, du navigateur ou du système (Mac, Android, iPhone).
+    PermissionDeniedException() => (issue: kIsWeb ? LocationIssue.blocked : LocationIssue.denied, detail: text(error.message)),
+    LocationServiceDisabledException() => (issue: LocationIssue.serviceOff, detail: null),
+    TimeoutException() => (issue: LocationIssue.timeout, detail: text(error.message)),
+    PositionUpdateException() => (issue: LocationIssue.unavailable, detail: text(error.message)),
+    _ => (issue: LocationIssue.failed, detail: text('$error')),
+  };
+}
+
+/// La position n'est permise qu'en https (ou sur l'ordinateur de développement).
+bool get _insecureWeb =>
+    kIsWeb && Uri.base.scheme != 'https' && !const {'localhost', '127.0.0.1'}.contains(Uri.base.host);
 
 /// Ce que l'appareil fournit pour pointer. Les clés restent dans son coffre sécurisé.
 class PunchDevice {
@@ -59,44 +92,65 @@ class PunchDevice {
     }
   }
 
-  /// Accès à la position, demandé si besoin ; null s'il est permis.
-  Future<LocationIssue?> locationAccess() async {
+  /// Accès à la position, demandé si besoin ; null s'il est permis (ou s'il sera demandé par le navigateur).
+  Future<LocationProblem?> locationAccess() async {
+    if (_insecureWeb) return (issue: LocationIssue.insecure, detail: Uri.base.origin);
+    if (kIsWeb) {
+      // Le navigateur pose lui-même la question « Autoriser » à la première mesure.
+      // On ne s'arrête ici que s'il dit déjà « bloqué » ; sinon la mesure dira la vraie raison.
+      try {
+        if (await Geolocator.checkPermission() == LocationPermission.deniedForever) {
+          return (issue: LocationIssue.blocked, detail: null);
+        }
+      } catch (_) {
+        // Navigateur sans API Permissions : la mesure posera la question.
+      }
+      return null;
+    }
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) return LocationIssue.serviceOff;
+      if (!await Geolocator.isLocationServiceEnabled()) return (issue: LocationIssue.serviceOff, detail: null);
       var permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
-      if (permission == LocationPermission.deniedForever) return LocationIssue.blocked;
-      if (permission == LocationPermission.denied) return LocationIssue.denied;
+      if (permission == LocationPermission.deniedForever) return (issue: LocationIssue.blocked, detail: null);
+      if (permission == LocationPermission.denied) return (issue: LocationIssue.denied, detail: null);
       return null;
-    } catch (_) {
-      return LocationIssue.denied;
+    } catch (e) {
+      return locationProblemOf(e);
     }
   }
 
   /// Positions successives, de plus en plus précises tant que le GPS s'affine.
+  /// Une erreur arrive dans le flux : la traduire avec [locationProblemOf].
   Stream<PunchPosition> watchPosition() => Geolocator.getPositionStream(
         locationSettings: const LocationSettings(accuracy: LocationAccuracy.best),
       ).map((p) => PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked));
 
-  /// Position approximative (réseau, wifi), quand le GPS ne répond pas.
-  Future<PunchPosition?> roughPosition() async {
+  /// Position approximative (réseau, wifi), quand le GPS ne répond pas ; sinon la raison de l'échec.
+  Future<({PunchPosition? position, LocationProblem? problem})> roughPosition() async {
     try {
       final p = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium, timeLimit: Duration(seconds: 15)),
       );
-      return PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked);
-    } catch (_) {
-      return null;
+      return (
+        position: PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked),
+        problem: null,
+      );
+    } catch (e) {
+      return (position: null, problem: locationProblemOf(e));
     }
   }
 
   /// Position actuelle, ou null (GPS éteint, refusé ou trop lent) : le pointage est alors signalé.
   Future<PunchPosition?> position({Duration timeout = const Duration(seconds: 12)}) async {
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) return null;
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
-      if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) return null;
+      if (_insecureWeb) return null;
+      // Sur le web, c'est la mesure elle-même qui fait apparaître « Autoriser ».
+      if (!kIsWeb) {
+        if (!await Geolocator.isLocationServiceEnabled()) return null;
+        var permission = await Geolocator.checkPermission();
+        if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
+        if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) return null;
+      }
       final p = await Geolocator.getCurrentPosition(
         locationSettings: LocationSettings(accuracy: LocationAccuracy.high, timeLimit: timeout),
       );
@@ -172,9 +226,10 @@ class DemoPunchDevice extends PunchDevice {
   Future<PunchPosition?> position({Duration timeout = Duration.zero}) async =>
       const PunchPosition(lat: -10.7167, lng: 25.4667, accuracy: 8);
   @override
-  Future<LocationIssue?> locationAccess() async => null;
+  Future<LocationProblem?> locationAccess() async => null;
   @override
   Stream<PunchPosition> watchPosition() => Stream.value(const PunchPosition(lat: -10.7167, lng: 25.4667, accuracy: 8));
   @override
-  Future<PunchPosition?> roughPosition() => position();
+  Future<({PunchPosition? position, LocationProblem? problem})> roughPosition() async =>
+      (position: await position(), problem: null);
 }
