@@ -307,7 +307,7 @@ class _ScanScreenState extends State<_ScanScreen> {
 
 /// Pas de téléphone lié : comment pointer, étape par étape.
 ///
-/// Un navigateur ne pointe pas : sa position n'est pas fiable et il n'a pas d'empreinte.
+/// Dans l'application installée, sans téléphone lié : tablette ou empreinte. (Sur le site, voir browser_punch.dart.)
 class _HowToPunch extends StatelessWidget {
   const _HowToPunch({required this.hasCode, required this.canLinkHere, required this.onProfile});
 
@@ -332,7 +332,7 @@ class _HowToPunch extends StatelessWidget {
       if (!canLinkHere) ...[
         const SizedBox(height: 8),
         const InfoNote(
-            text: 'Sur le site (navigateur du téléphone), on pointe aussi avec sa position, une photo et son code.',
+            text: 'Sur le site (navigateur), on pointe en deux touches : « Pointer mon arrivée », puis « Confirmer ».',
             tone: Tone.info),
       ],
       const SizedBox(height: 4),

@@ -143,7 +143,7 @@ class _TeamAttendanceScreenState extends ConsumerState<TeamAttendanceScreen> {
             return AppCard(
               onTap: () => showDialog<void>(
                 context: context,
-                builder: (_) => _DayDialog(user: u, dayKey: key, record: a, canCorrect: u.id != me.id),
+                builder: (_) => _DayDialog(user: u, dayKey: key, record: a, canCorrect: u.id != me.id, canReview: !me.isOwner && u.id != me.id),
               ),
               child: Row(children: [
                 UserAvatar(uid: u.id, name: u.name),
@@ -297,12 +297,21 @@ void _showPhoto(BuildContext context, String id) => showDialog<void>(
 
 /// Détail d'une journée et correction, avec motif obligatoire.
 class _DayDialog extends ConsumerStatefulWidget {
-  const _DayDialog({required this.user, required this.dayKey, required this.record, required this.canCorrect});
+  const _DayDialog({
+    required this.user,
+    required this.dayKey,
+    required this.record,
+    required this.canCorrect,
+    required this.canReview,
+  });
 
   final UserProfile user;
   final String dayKey;
   final Attendance? record;
   final bool canCorrect;
+
+  /// Valider ou refuser un pointage à vérifier : le travail du gérant de la boutique, pas du propriétaire.
+  final bool canReview;
 
   @override
   ConsumerState<_DayDialog> createState() => _DayDialogState();
@@ -412,7 +421,14 @@ class _DayDialogState extends ConsumerState<_DayDialog> {
               ),
             const SizedBox(height: 8),
           ],
-          if (widget.canCorrect && a != null && a.needsReview && a.checkIn != null) ...[
+          if (!widget.canReview && widget.canCorrect && a != null && a.needsReview) ...[
+            InfoNote(
+              text: 'À vérifier : ${a.flags.map(punchFlagLabel).join(', ')}. '
+                  'Le gérant de la boutique valide ou refuse ce pointage.',
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (widget.canReview && a != null && a.needsReview && a.checkIn != null) ...[
             InfoNote(
               text: 'À vérifier : ${a.flags.map(punchFlagLabel).join(', ')}. '
                   'Touchez l’arrivée ou le départ pour voir la photo.',

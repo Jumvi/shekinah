@@ -506,7 +506,9 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
           decoration: const InputDecoration(
             labelText: 'Rayon autorisé pour pointer',
             suffixText: 'm',
-            helperText: 'Hors de ce cercle, ou sans position GPS, le pointage est refusé.',
+            // Tablette et empreinte : refusé hors du cercle ; depuis son propre appareil : à vérifier par le gérant.
+            helperText: 'Hors de ce cercle, un pointage est refusé (tablette) ou à vérifier (son appareil).',
+            helperMaxLines: 2,
           ),
           onChanged: (_) => setState(() {}),
         ),

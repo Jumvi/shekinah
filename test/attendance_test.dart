@@ -121,16 +121,16 @@ void main() {
 
     // Position simulée : toujours refusée.
     expect((await send(punch(PunchPosition(lat: shop.lat!, lng: shop.lng!, mocked: true)))).reason, contains('simulée'));
-    // Sans code, sans position et sans photo : accepté, à vérifier.
+    // Sans code et sans position : accepté, à vérifier.
     final noGps = await send(punch(null));
     expect(noGps.accepted, isTrue);
-    expect(noGps.flags, ['noGps', 'noPhoto']);
+    expect(noGps.flags, ['noGps']);
     // Ordinateur : à 3 km près, loin de la boutique.
     final far = PunchPosition(lat: shop.lat! + 0.01, lng: shop.lng!, accuracy: 3000);
     expect(ownDevicePunchFlags(shop, far, hasPhoto: true), ['far', 'imprecise']);
     final departure = await send(punch(far, type: PunchType.departure));
     expect(departure.accepted, isTrue);
-    expect(departure.flags, ['far', 'imprecise', 'noPhoto']);
+    expect(departure.flags, ['far', 'imprecise']);
 
     final day = (await r.attendance(shopDay(at), '9999', uid: seller.id).first).single;
     expect(day.needsReview, isTrue);

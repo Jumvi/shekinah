@@ -1222,8 +1222,9 @@ class DemoRepository implements Repository {
                 : p.browser
                     ? ((p.position?.mocked ?? false) ? positionRefusal(shop, p.position) : null)
                     : positionRefusal(shop, p.position);
+    // Le mode test n'ouvre pas la caméra : on fait comme si la photo avait été prise.
     final flags = p.browser
-        ? ownDevicePunchFlags(shop, p.position, hasPhoto: photo != null)
+        ? ownDevicePunchFlags(shop, p.position, hasPhoto: true)
         : [if (p.position == null) 'noGps', if (p.method != 'phone' && photo == null) 'noPhoto'];
     _change(() {
       if (photo != null) _punchPhotos[id] = photo;

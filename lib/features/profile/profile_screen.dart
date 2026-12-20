@@ -10,6 +10,7 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import '../attendance/browser_punch.dart';
 
 /// Photo d'un membre de l'équipe, ou son initiale.
 class UserAvatar extends ConsumerWidget {
@@ -212,6 +213,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             const SectionTitle('Pointer mes présences'),
             Card(
               child: Column(children: [
+                if (browserPunchAvailable) ...[
+                  const ListTile(
+                    leading: Icon(Icons.how_to_reg_outlined, color: AppColors.navy),
+                    title: Text('Sur ce téléphone ou cet ordinateur', style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text('Rien à préparer : Présence › « Pointer mon arrivée », puis « Confirmer ». '
+                        'Pas de code à taper.'),
+                  ),
+                  const Divider(),
+                ],
                 ListTile(
                   leading: const Icon(Icons.fingerprint, color: AppColors.navy),
                   title: const Text('Avec mon téléphone', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -252,7 +262,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ]),
             ),
             const InfoNote(
-              text: 'Votre position et, sur la tablette, votre photo sont enregistrées au moment du pointage seulement. '
+              text: 'Votre position et votre photo sont enregistrées au moment du pointage seulement. '
                   'Les photos de pointage sont supprimées après 60 jours. Votre empreinte ne quitte jamais votre téléphone.',
             ),
           ],
