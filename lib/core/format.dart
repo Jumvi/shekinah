@@ -1,19 +1,34 @@
 import 'package:intl/intl.dart';
 
+import 'config.dart';
+
 final _amount = NumberFormat('#,##0.##', 'fr_FR');
 final _input = NumberFormat('0.##', 'fr_FR');
 final _integer = NumberFormat('#,##0', 'fr_FR');
 final _dayFormat = DateFormat('d MMM yyyy', 'fr_FR');
 final _dayTimeFormat = DateFormat('d MMM, HH:mm', 'fr_FR');
 
-/// 18 400 $ · 8,4 $ · − 12 $
+/// Monnaie d'affichage de la personne connectée : francs par défaut, comme dans les boutiques.
+/// Tenue à jour par CurrencyScope (lib/core/currency.dart) ; les montants restent enregistrés en dollars.
+abstract final class DisplayCurrency {
+  static bool dollars = false;
+  static double rate = defaultUsdToCdf;
+}
+
+/// Montant enregistré en dollars, affiché dans la monnaie choisie : 52 250 FC ou 18,33 $.
+String money(num valueUsd) => DisplayCurrency.dollars ? usd(valueUsd) : cdf(valueUsd, DisplayCurrency.rate);
+
+/// Toujours en dollars : 18 400 $ · 8,4 $ · − 12 $
 String usd(num value) {
   final sign = value < 0 ? '− ' : '';
   return '$sign${_amount.format(value.abs())} \$';
 }
 
-/// 85 500 FC (arrondi au franc).
-String cdf(num valueUsd, double rate) => '${_integer.format((valueUsd * rate).round())} FC';
+/// Toujours en francs : 85 500 FC · − 2 850 FC (arrondi au franc).
+String cdf(num valueUsd, double rate) {
+  final fc = (valueUsd * rate).round();
+  return '${fc < 0 ? '− ' : ''}${_integer.format(fc.abs())} FC';
+}
 
 String integer(num value) => _integer.format(value);
 

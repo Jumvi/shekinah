@@ -76,8 +76,8 @@ async function main() {
   batch.set(db.collection('settings').doc('app'), {usdToCdf: 2850, currency: 'USD'});
   batch.set(db.collection('settings').doc('catalog'), {
     engines: ['Moto', 'Tricycle', 'Autre'],
-    brands: ['Bajaj Boxer', 'Bajaj RE', 'TVS King', 'Haojue'],
-    categories: ['Freinage', 'Transmission', 'Électricité', 'Roues', 'Filtres', 'Commandes', 'Moteur', 'Carrosserie'],
+    brands: ['Bajaj Boxer', 'Bajaj RE', 'TVS King', 'Haojue', 'SK'],
+    categories: ['Freinage', 'Transmission', 'Électricité', 'Roues', 'Filtres', 'Commandes', 'Moteur', 'Carrosserie', 'Embrayage', 'Suspension & direction', 'Roulements'],
   });
   for (const p of products) {
     const total = p.qty.reduce((a, b) => a + b, 0);

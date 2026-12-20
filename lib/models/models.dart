@@ -110,6 +110,10 @@ String? activeShop({required Role realRole, String? shopId, List<String> shopIds
   return realRole == Role.manager && shopIds.contains(viewShopId) ? viewShopId : shopId;
 }
 
+/// Monnaies d'affichage. Les montants restent enregistrés en dollars.
+const currencyCdf = 'CDF';
+const currencyUsd = 'USD';
+
 class UserProfile {
   const UserProfile({
     required this.id,
@@ -132,6 +136,7 @@ class UserProfile {
     this.hasPunchCode = false,
     this.phoneLinked = false,
     this.createdAt,
+    this.currency = currencyCdf,
   })  : realRole = realRole ?? role,
         _shopIds = shopIds;
 
@@ -180,6 +185,10 @@ class UserProfile {
   final bool phoneLinked;
   final DateTime? createdAt;
 
+  /// Monnaie d'affichage choisie par la personne : francs (par défaut) ou dollars.
+  final String currency;
+  bool get showsDollars => currency == currencyUsd;
+
   /// Membre d'une boutique : lui seul pointe (pas un super admin en vue vendeur).
   bool get isStaff => shopRoles.contains(realRole);
 
@@ -226,6 +235,7 @@ class UserProfile {
       hasPunchCode: m['hasPunchCode'] == true,
       phoneLinked: m['phoneLinked'] == true,
       createdAt: _date(m['createdAt']),
+      currency: m['currency'] == currencyUsd ? currencyUsd : currencyCdf,
     );
   }
 }
@@ -353,6 +363,15 @@ class Catalog {
         categories: _strings(m?['categories']),
       );
 }
+
+/// Nom comparé sans majuscules ni espaces en trop : sert à repérer les doublons.
+String normalizeProductName(String name) => name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+
+/// Même pièce = même nom, même marque, même engin.
+String productKey(Product p) => '${normalizeProductName(p.name)}|${p.brand}|${p.engine}';
+
+/// Résultat d'un import du catalogue de départ.
+typedef ImportResult = ({int added, int skipped});
 
 class Product {
   const Product({

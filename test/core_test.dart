@@ -19,6 +19,15 @@ void main() {
       expect(_plain(cdf(30, 2850)), '85 500 FC');
     });
 
+    test('affichage : francs par défaut, dollars au choix', () {
+      addTearDown(() => DisplayCurrency.dollars = false);
+      DisplayCurrency.rate = 2850;
+      expect(_plain(money(30)), '85 500 FC');
+      expect(_plain(money(-1)), '− 2 850 FC');
+      DisplayCurrency.dollars = true;
+      expect(_plain(money(30)), '30 \$');
+    });
+
     test('lecture d’un montant saisi', () {
       expect(parseAmount('8,40'), 8.4);
       expect(parseAmount('8.40'), 8.4);

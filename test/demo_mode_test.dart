@@ -540,6 +540,59 @@ void main() {
     while (tester.takeException() != null) {}
   });
 
+  testWidgets('catalogue de départ : importer depuis Stock, prix à fixer et icônes', (tester) async {
+    tester.view.physicalSize = const Size(1400, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const AppRoot(startInDemo: true, child: GestionBoutiquesApp()));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(tester.element(find.byType(GestionBoutiquesApp)));
+    container.read(routerProvider).go('/owner/stock');
+    await tester.pumpAndSettle();
+    final before = container.read(productsProvider).value!.length;
+    expect(find.textContaining('Catalogue presque vide'), findsOneWidget);
+    await tester.tap(find.textContaining('Catalogue presque vide'));
+    await tester.pumpAndSettle();
+    expect(find.text('Catalogue de départ'), findsWidgets);
+    expect(find.text('Bajaj RE'), findsOneWidget);
+
+    // Par défaut : Bajaj RE, SK et les roulements standard, relevés du cahier.
+    await tester.tap(find.textContaining('Importer '));
+    await tester.pumpAndSettle();
+    final after = container.read(productsProvider).value!;
+    expect(after.length, greaterThan(before + 100));
+    expect(after.any((p) => p.brand == 'SK' && p.name == 'Triangle avant'), isTrue);
+
+    // Retour au stock : les pièces sans prix sont signalées.
+    expect(find.text('Prix à fixer'), findsWidgets);
+    while (tester.takeException() != null) {}
+  });
+
+  testWidgets('accueil : chacun choisit francs ou dollars, francs par défaut', (tester) async {
+    tester.view.physicalSize = const Size(1400, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const AppRoot(startInDemo: true, child: GestionBoutiquesApp()));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(tester.element(find.byType(GestionBoutiquesApp)));
+    container.read(routerProvider).go('/owner');
+    await tester.pumpAndSettle();
+
+    expect(container.read(meProvider).showsDollars, isFalse);
+    expect(find.textContaining(' FC'), findsWidgets);
+    expect(find.textContaining(RegExp(r'\d \$$')), findsNothing);
+
+    await tester.tap(find.text('\$'));
+    await tester.pumpAndSettle();
+    expect(container.read(meProvider).showsDollars, isTrue);
+    expect(find.textContaining(RegExp(r'\d \$$')), findsWidgets);
+
+    await tester.tap(find.text('FC'));
+    await tester.pumpAndSettle();
+    expect(container.read(meProvider).showsDollars, isFalse);
+    while (tester.takeException() != null) {}
+  });
+
   testWidgets('tous les rôles s’affichent', (tester) async {
     tester.view.physicalSize = const Size(1400, 1000);
     tester.view.devicePixelRatio = 1;
@@ -644,8 +697,8 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
       // 70 $ : 20 versés au départ, puis 30 : il reste 20.
-      expect(find.widgetWithText(ValueRow, usd(50)), findsOneWidget);
-      expect(find.widgetWithText(ValueRow, usd(20)), findsOneWidget);
+      expect(find.widgetWithText(ValueRow, money(50)), findsOneWidget);
+      expect(find.widgetWithText(ValueRow, money(20)), findsOneWidget);
       await open('/seller/cash');
       expect(find.text('Dettes encaissées (espèces)'), findsOneWidget);
 

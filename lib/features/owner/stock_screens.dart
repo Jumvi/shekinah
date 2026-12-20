@@ -44,6 +44,11 @@ class _OwnerStockScreenState extends ConsumerState<OwnerStockScreen> {
     return Scaffold(
       appBar: appBar('Stock', subtitle: 'Situation réelle · ${shops.length} boutiques', actions: [
         IconButton(
+          tooltip: 'Catalogue de départ',
+          onPressed: () => context.push('/owner/stock/starter'),
+          icon: const Icon(Icons.auto_awesome_motion_outlined),
+        ),
+        IconButton(
           tooltip: 'Préparer une commande',
           onPressed: () => context.push('/owner/stock/order'),
           icon: const Icon(Icons.local_shipping_outlined),
@@ -95,13 +100,19 @@ class _OwnerStockScreenState extends ConsumerState<OwnerStockScreen> {
                 onChanged: (v) => setState(() => category = v),
               ),
             ]),
+            if (list.length < 20)
+              InfoNote(
+                text: 'Catalogue presque vide : importez le catalogue de départ (pièces déjà classées par engin, '
+                    'marque et catégorie), puis ajustez les quantités et les photos.',
+                onTap: () => context.push('/owner/stock/starter'),
+              ),
             if (alerts > 0)
               InfoNote(
                 text: '$alerts produits en rupture ou presque',
                 tone: Tone.warning,
                 onTap: () => context.push('/owner/stock/alerts'),
               ),
-            SectionTitle('${filtered.length} produits · valeur du stock ${usd(value)}'),
+            SectionTitle('${filtered.length} produits · valeur du stock ${money(value)}'),
             DataTableCard<Product>(
               rows: filtered,
               initialSort: 0,
@@ -111,7 +122,7 @@ class _OwnerStockScreenState extends ConsumerState<OwnerStockScreen> {
               mobileTile: (p) => _ProductTile(product: p, qty: qtyByProduct[p.id] ?? 0),
               columns: [
                 TableCol('Produit', (p) => Row(mainAxisSize: MainAxisSize.min, children: [
-                      _Thumb(url: p.photoUrl, size: 36),
+                      _Thumb(url: p.photoUrl, category: p.category, size: 36),
                       const SizedBox(width: 10),
                       Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
                         Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -121,8 +132,8 @@ class _OwnerStockScreenState extends ConsumerState<OwnerStockScreen> {
                 TableCol('Engin', (p) => Text(p.engine), sortKey: (p) => p.engine),
                 TableCol('Marque', (p) => Text(p.brand), sortKey: (p) => p.brand),
                 TableCol('Catégorie', (p) => Text(p.category), sortKey: (p) => p.category),
-                TableCol('Prix', (p) => Text(usd(p.price)), sortKey: (p) => p.price, numeric: true),
-                TableCol('Coût de revient', (p) => Text(usd(p.avgCost)), sortKey: (p) => p.avgCost, numeric: true),
+                TableCol('Prix', (p) => p.price > 0 ? Text(money(p.price)) : const Tag('Prix à fixer', tone: Tone.warning), sortKey: (p) => p.price, numeric: true),
+                TableCol('Coût de revient', (p) => Text(money(p.avgCost)), sortKey: (p) => p.avgCost, numeric: true),
                 TableCol('Quantité', (p) {
                   final q = qtyByProduct[p.id] ?? 0;
                   return Tag(q <= 0 ? 'Rupture' : '$q', tone: q <= 0 ? Tone.danger : (q <= 3 ? Tone.warning : Tone.success));
@@ -178,7 +189,7 @@ class _ProductTile extends StatelessWidget {
         padding: const EdgeInsets.all(12),
         onTap: () => context.push('/owner/stock/product/${product.id}'),
         child: Row(children: [
-          _Thumb(url: product.photoUrl),
+          _Thumb(url: product.photoUrl, category: product.category),
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -187,7 +198,10 @@ class _ProductTile extends StatelessWidget {
             ]),
           ),
           Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            Text(usd(product.price), style: const TextStyle(fontWeight: FontWeight.w600)),
+            if (product.price > 0)
+              Text(money(product.price), style: const TextStyle(fontWeight: FontWeight.w600))
+            else
+              const Tag('Prix à fixer', tone: Tone.warning),
             Text(qty <= 0 ? 'Rupture' : '$qty en stock', style: TextStyle(fontSize: 12, color: _qtyColor(qty))),
           ]),
         ]),
@@ -197,8 +211,9 @@ class _ProductTile extends StatelessWidget {
 }
 
 class _Thumb extends StatelessWidget {
-  const _Thumb({this.url, this.size = 44});
+  const _Thumb({this.url, this.category = '', this.size = 44});
   final String? url;
+  final String category;
   final double size;
 
   @override
@@ -210,7 +225,7 @@ class _Thumb extends StatelessWidget {
         height: size,
         color: AppColors.accentSoft,
         child: url == null
-            ? const Icon(Icons.settings_outlined, color: AppColors.accentDark)
+            ? Icon(categoryIcon(category), color: AppColors.accentDark, size: size * 0.5)
             : ProductPhoto(url!),
       ),
     );
@@ -272,10 +287,10 @@ class ProductDetailScreen extends ConsumerWidget {
             const SizedBox(height: 12),
             AppCard(
               child: Column(children: [
-                ValueRow('Prix de vente (toutes boutiques)', usd(p.price), bold: true),
+                ValueRow('Prix de vente (toutes boutiques)', money(p.price), bold: true),
                 if (me.can(ManagerPermission.viewCosts)) ...[
-                  ValueRow('Coût de revient', usd(p.avgCost)),
-                  ValueRow('Marge par pièce', '${usd(p.margin)} (${percent(p.marginRate)})',
+                  ValueRow('Coût de revient', money(p.avgCost)),
+                  ValueRow('Marge par pièce', '${money(p.margin)} (${percent(p.marginRate)})',
                       valueColor: p.margin >= 0 ? AppColors.success : AppColors.danger),
                 ],
                 if (me.can(ManagerPermission.setPrice)) ...[
@@ -453,8 +468,8 @@ Future<void> showSetPriceDialog(BuildContext context, WidgetRef ref, Product p) 
         content: SizedBox(
           width: 420,
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            if (costs) ValueRow('Coût de revient', usd(p.avgCost)),
-            ValueRow('Prix actuel', usd(p.price)),
+            if (costs) ValueRow('Coût de revient', money(p.avgCost)),
+            ValueRow('Prix actuel', money(p.price)),
             const SizedBox(height: 12),
             TextField(
               controller: controller,
@@ -465,7 +480,7 @@ Future<void> showSetPriceDialog(BuildContext context, WidgetRef ref, Product p) 
             ),
             const SizedBox(height: 8),
             if (costs)
-              Text('Marge : ${usd(margin)} par pièce${price > 0 ? ' (${percent(margin / price)})' : ''}',
+              Text('Marge : ${money(margin)} par pièce${price > 0 ? ' (${percent(margin / price)})' : ''}',
                   style: TextStyle(color: margin >= 0 ? AppColors.success : AppColors.danger, fontWeight: FontWeight.w500)),
             const SizedBox(height: 8),
             const InfoNote(text: 'Le prix est le même dans toutes les boutiques et s’applique dès l’enregistrement.'),
@@ -610,9 +625,9 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   Widget build(BuildContext context) {
     final catalog = ref.watch(catalogProvider).valueOrNull ?? const Catalog(engines: [], brands: [], categories: []);
     final forOrder = widget.draft != null;
-    final name = _name.text.trim().toLowerCase();
+    final name = normalizeProductName(_name.text);
     final duplicate = (ref.watch(productsProvider).valueOrNull ?? const <Product>[])
-        .where((p) => p.name.trim().toLowerCase() == name)
+        .where((p) => normalizeProductName(p.name) == name)
         .firstOrNull;
     final price = parseAmount(_price.text) ?? 0;
     final cost = parseAmount(_cost.text) ?? 0;
@@ -651,7 +666,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
           ),
           if (duplicate != null)
             InfoNote(
-              text: '« ${duplicate.name} » existe déjà au catalogue (${duplicate.subtitle}, ${usd(duplicate.price)}). '
+              text: '« ${duplicate.name} » existe déjà au catalogue (${duplicate.subtitle}, ${money(duplicate.price)}). '
                   'Si c’est la même pièce, revenez en arrière et choisissez-la dans le catalogue.',
               tone: Tone.warning,
             ),
@@ -688,8 +703,8 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
           if (forOrder && price > 0 && cost > 0 && qty > 0)
             AppCard(
               child: Column(children: [
-                ValueRow('Bénéfice prévu par pièce', usd(price - cost), valueColor: price < cost ? AppColors.danger : null),
-                ValueRow('Bénéfice prévu pour $qty', usd((price - cost) * qty),
+                ValueRow('Bénéfice prévu par pièce', money(price - cost), valueColor: price < cost ? AppColors.danger : null),
+                ValueRow('Bénéfice prévu pour $qty', money((price - cost) * qty),
                     bold: true, valueColor: price < cost ? AppColors.danger : AppColors.success),
               ]),
             ),

@@ -67,7 +67,7 @@ class DemoRepository implements Repository {
   var _catalog = const Catalog(
     engines: ['Moto', 'Tricycle', 'Autre'],
     brands: ['Bajaj Boxer', 'Bajaj RE', 'TVS King', 'Haojue'],
-    categories: ['Freinage', 'Transmission', 'Électricité', 'Roues', 'Filtres', 'Commandes', 'Moteur', 'Carrosserie'],
+    categories: ['Freinage', 'Transmission', 'Électricité', 'Roues', 'Filtres', 'Commandes', 'Moteur', 'Carrosserie', 'Embrayage', 'Suspension & direction', 'Roulements'],
   );
 
   void dispose() => _changes.close();
@@ -309,6 +309,27 @@ class DemoRepository implements Repository {
     return id;
   }
 
+  @override
+  Future<ImportResult> importStarterProducts(List<Product> parts) async {
+    var added = 0;
+    await _change(() {
+      final known = {for (final p in _products.values) productKey(p)};
+      final toAdd = [for (final p in parts) if (known.add(productKey(p))) p];
+      for (final p in toAdd) {
+        _addProduct(p, null);
+      }
+      List<String> merge(List<String> list, Iterable<String> values) =>
+          [...list, ...values.toSet().where((v) => !list.contains(v))];
+      _catalog = Catalog(
+        engines: merge(_catalog.engines, toAdd.map((p) => p.engine)),
+        brands: merge(_catalog.brands, toAdd.map((p) => p.brand)),
+        categories: merge(_catalog.categories, toAdd.map((p) => p.category)),
+      );
+      added = toAdd.length;
+    });
+    return (added: added, skipped: parts.length - added);
+  }
+
   String _addProduct(Product p, Uint8List? photo) {
     final id = _id('produit');
     if (photo != null) _photos[id] = photo;
@@ -364,8 +385,8 @@ class DemoRepository implements Repository {
       if (!debt) return _completeSale(sale);
       _sales[id] = _DemoSale(sale);
       final customer = (customerName ?? '').isEmpty ? 'Client' : customerName!;
-      final reduced = sale.discountTotal > 0 ? ' · réduction ${usd(sale.discountTotal)}' : '';
-      _addRequest('debt', sale.shopId, seller.name, '$customer · ${usd(sale.total)}$reduced', {
+      final reduced = sale.discountTotal > 0 ? ' · réduction ${money(sale.discountTotal)}' : '';
+      _addRequest('debt', sale.shopId, seller.name, '$customer · ${money(sale.total)}$reduced', {
         'saleId': id,
         'amount': sale.total,
         'customer': {'name': customer, 'phone': customerPhone ?? ''},
@@ -642,7 +663,7 @@ class DemoRepository implements Repository {
         : value <= 0
             ? 'Montant invalide.'
             : value > remaining + 0.001
-                ? 'Le client ne doit plus que ${usd(remaining)}.'
+                ? 'Le client ne doit plus que ${money(remaining)}.'
                 : '';
     _debtPayments.add(DebtPayment(
       id: _id('versement'),
@@ -952,6 +973,9 @@ class DemoRepository implements Repository {
   Future<void> markNoticesSeen(String uid) => _updateUser(uid, noticesSeenAt: DateTime.now());
 
   @override
+  Future<void> setCurrency(String uid, String currency) => _updateUser(uid, currency: currency);
+
+  @override
   Future<String> resetActivationCode(String uid) async => _newCode();
 
   @override
@@ -1016,6 +1040,7 @@ class DemoRepository implements Repository {
     ({String lastName, String middleName, String firstName, String phone})? profile,
     bool? hasPunchCode,
     bool? phoneLinked,
+    String? currency,
   }) =>
       _change(() {
         final i = _users.indexWhere((u) => u.id == uid);
@@ -1042,6 +1067,7 @@ class DemoRepository implements Repository {
           hasPunchCode: hasPunchCode ?? u.hasPunchCode,
           phoneLinked: phoneLinked ?? u.phoneLinked,
           createdAt: u.createdAt,
+          currency: currency ?? u.currency,
         );
       });
 
@@ -1417,7 +1443,7 @@ class DemoRepository implements Repository {
     charge('Salaire Sarah Kalenga', 'salary', 150, 'kolwezi-centre', paid: false);
 
     // Demandes à valider, une de chaque sorte.
-    _addRequest('return', 'kolwezi-manika', 'Grâce Mwamba', 'Batterie 12V 7Ah × 1 · ${usd(28)}',
+    _addRequest('return', 'kolwezi-manika', 'Grâce Mwamba', 'Batterie 12V 7Ah × 1 · ${money(28)}',
         {'productId': 'batterie', 'productName': 'Batterie 12V 7Ah', 'qty': 1, 'unitPrice': 28.0, 'reason': 'Ne tient pas la charge'},
         daysAgo(0, 9));
     _addRequest('exchange', 'kolwezi-centre', 'Joël Kabeya', 'Filtre à huile contre Filtre à air', {
@@ -1458,7 +1484,7 @@ class DemoRepository implements Repository {
     );
     _sales[openDebt.id] = _DemoSale(openDebt, cost: 52, pieces: 2);
     _payDebt(openDebt.id, '', 'Joël Kabeya', 20, 'cash', daysAgo(5, 16));
-    _addRequest('debt', 'kolwezi-centre', 'Joël Kabeya', 'Garage Mutombo · ${usd(64)}',
+    _addRequest('debt', 'kolwezi-centre', 'Joël Kabeya', 'Garage Mutombo · ${money(64)}',
         {'saleId': debt.id, 'amount': 64.0, 'customer': {'name': 'Garage Mutombo', 'phone': ''}}, daysAgo(0, 11));
     _addRequest('manager_change', 'kolwezi-centre', 'Patrick Ilunga', 'Nouveau prix : Pneu arrière 3.00-18',
         {'action': 'setPrice', 'permission': ManagerPermission.setPrice, 'productId': 'pneu', 'price': 38.0}, daysAgo(1));

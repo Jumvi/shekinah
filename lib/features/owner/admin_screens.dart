@@ -56,7 +56,7 @@ class MoreScreen extends ConsumerWidget {
             item('Autorisations du gérant', 'Fonctions ouvertes au gérant', Icons.lock_open_outlined,
                 () => context.push('/owner/permissions')),
             const Divider(),
-            item('Salaires et charges fixes', '${usd(due)} à payer ce mois', Icons.payments_outlined,
+            item('Salaires et charges fixes', '${money(due)} à payer ce mois', Icons.payments_outlined,
                 () => context.push('/owner/charges')),
             const Divider(),
             item('Dépenses', 'Tout ce qui a été dépensé', Icons.receipt_long_outlined, () => context.push('/owner/expenses')),
@@ -495,7 +495,7 @@ class FixedChargesScreen extends ConsumerWidget {
                       subtitle: Text(c.shopId == null ? 'Toutes les boutiques' : (names[c.shopId] ?? '')),
                       onTap: me.isOwner ? () => _edit(context, ref, c) : null,
                       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                        Text(usd(c.amount), style: const TextStyle(fontWeight: FontWeight.w600)),
+                        Text(money(c.amount), style: const TextStyle(fontWeight: FontWeight.w600)),
                         const SizedBox(width: 12),
                         c.isPaid(month)
                             ? const Tag('Payé', tone: Tone.success)
@@ -519,9 +519,9 @@ class FixedChargesScreen extends ConsumerWidget {
           return PageBody(maxWidth: 860, children: [
             AppCard(
               child: Column(children: [
-                ValueRow('Total du mois', usd(total), bold: true),
-                ValueRow('Payé', usd(paid), valueColor: AppColors.success),
-                ValueRow('À payer', usd(total - paid), valueColor: AppColors.warning),
+                ValueRow('Total du mois', money(total), bold: true),
+                ValueRow('Payé', money(paid), valueColor: AppColors.success),
+                ValueRow('À payer', money(total - paid), valueColor: AppColors.warning),
               ]),
             ),
             group('Salaires', 'salary'),

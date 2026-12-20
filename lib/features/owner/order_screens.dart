@@ -423,11 +423,11 @@ class _DraftLineCard extends StatelessWidget {
             TextButton.icon(
               onPressed: onEdit,
               icon: const Icon(Icons.edit_outlined, size: 16),
-              label: Text('Vente ${usd(line.product.price)}'),
+              label: Text('Vente ${money(line.product.price)}'),
             ),
             if (line.hasCost)
               Text(
-                profit < 0 ? 'Perte ${usd(-profit)}' : 'Bénéfice ${usd(profit)}',
+                profit < 0 ? 'Perte ${money(-profit)}' : 'Bénéfice ${money(profit)}',
                 style: TextStyle(fontWeight: FontWeight.w700, color: _profitColor(profit)),
               ),
           ]),
@@ -450,20 +450,20 @@ class OrderProfitCard extends StatelessWidget {
     final r = result;
     return AppCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        ValueRow('Ventes prévues', usd(r.sales)),
-        ValueRow('Achats', usd(-r.purchases)),
-        ValueRow('Bénéfice prévu', usd(r.profit), bold: true, valueColor: _profitColor(r.profit)),
+        ValueRow('Ventes prévues', money(r.sales)),
+        ValueRow('Achats', money(-r.purchases)),
+        ValueRow('Bénéfice prévu', money(r.profit), bold: true, valueColor: _profitColor(r.profit)),
         const Divider(height: 20),
-        if (r.fees > 0) ValueRow('Frais de commande', usd(-r.fees)),
-        ValueRow('Part des charges fixes', usd(-r.chargesShare)),
-        ValueRow('Bénéfice prévu après charges', usd(r.afterCharges),
+        if (r.fees > 0) ValueRow('Frais de commande', money(-r.fees)),
+        ValueRow('Part des charges fixes', money(-r.chargesShare)),
+        ValueRow('Bénéfice prévu après charges', money(r.afterCharges),
             bold: true, valueColor: _profitColor(r.afterCharges)),
         const SizedBox(height: 8),
         Text(
           fixedCharges <= 0
               ? 'Aucune charge fixe n’est enregistrée : ajoutez les loyers et les salaires dans Charges fixes.'
               : 'Si tout est vendu au prix indiqué. Les charges fixes du mois (loyers, salaires…) font '
-                  '${usd(fixedCharges)} ; la commande en porte ${percent(r.chargesShare / fixedCharges)}, '
+                  '${money(fixedCharges)} ; la commande en porte ${percent(r.chargesShare / fixedCharges)}, '
                   'selon son poids dans le stock.',
           style: const TextStyle(color: AppColors.muted, fontSize: 12),
         ),
@@ -508,8 +508,8 @@ class SupplierOrdersListScreen extends ConsumerWidget {
       }
       final r = _profitOf(e);
       return Column(children: [
-        ValueRow('Bénéfice prévu', usd(r.profit), valueColor: _profitColor(r.profit)),
-        ValueRow('Après charges', usd(r.afterCharges), valueColor: _profitColor(r.afterCharges)),
+        ValueRow('Bénéfice prévu', money(r.profit), valueColor: _profitColor(r.profit)),
+        ValueRow('Après charges', money(r.afterCharges), valueColor: _profitColor(r.afterCharges)),
       ]);
     }
 
@@ -613,9 +613,9 @@ class SupplierOrderDetailScreen extends ConsumerWidget {
                     AppCard(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                         Text('${l.name} × ${l.qty}', style: const TextStyle(fontWeight: FontWeight.w600)),
-                        Text('Achat ${usd(l.unitCost)} · Vente ${usd(l.salePrice)}',
+                        Text('Achat ${money(l.unitCost)} · Vente ${money(l.salePrice)}',
                             style: const TextStyle(color: AppColors.muted, fontSize: 13)),
-                        ValueRow(l.profit < 0 ? 'Perte prévue' : 'Bénéfice prévu', usd(l.profit),
+                        ValueRow(l.profit < 0 ? 'Perte prévue' : 'Bénéfice prévu', money(l.profit),
                             valueColor: _profitColor(l.profit)),
                       ]),
                     ),

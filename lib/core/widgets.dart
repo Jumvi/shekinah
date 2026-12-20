@@ -207,7 +207,11 @@ class BarList extends StatelessWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Row(children: [
               Expanded(child: Text(e.label, style: const TextStyle(fontWeight: FontWeight.w500))),
-              Text(e.display, style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(width: 8),
+              // Les montants en francs sont longs : ils passent à la ligne plutôt que de déborder.
+              Flexible(
+                child: Text(e.display, textAlign: TextAlign.end, style: const TextStyle(fontWeight: FontWeight.w700)),
+              ),
             ]),
             const SizedBox(height: 6),
             ClipRRect(

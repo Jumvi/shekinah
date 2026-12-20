@@ -40,3 +40,19 @@ class ProductPhoto extends ConsumerWidget {
         );
   }
 }
+
+/// Icône affichée à la place de la photo tant qu'une pièce n'en a pas.
+IconData categoryIcon(String category) => switch (category) {
+      'Freinage' => Icons.disc_full_outlined,
+      'Électricité' => Icons.bolt_outlined,
+      'Roues' => Icons.tire_repair_outlined,
+      'Filtres' => Icons.filter_alt_outlined,
+      'Moteur' => Icons.settings_outlined,
+      'Embrayage' => Icons.album_outlined,
+      'Suspension & direction' => Icons.open_with,
+      'Roulements' => Icons.radio_button_checked,
+      'Carrosserie' => Icons.directions_car_outlined,
+      'Transmission' => Icons.link,
+      'Commandes' => Icons.tune,
+      _ => Icons.build_outlined,
+    };

@@ -283,9 +283,9 @@ npm run test:e2e                  # de bout en bout avec les Functions : pointag
 
 | Collection | Contenu | Écrit par |
 | --- | --- | --- |
-| `users` | profil, rôle, boutiques, autorisations du gérant | Functions ; boutique ouverte par le gérant |
+| `users` | profil, rôle, boutiques, autorisations du gérant, monnaie d'affichage (`currency` : `CDF` par défaut ou `USD` ; les montants restent enregistrés en dollars) | Functions ; boutique ouverte par le gérant ; monnaie par chacun |
 | `shops`, `settings/app`, `settings/catalog` | boutiques (province, ville ou territoire, commune, quartier, avenue, numéro, point et rayon), taux du dollar, engins, marques, catégories | propriétaire |
-| `products` | catalogue, prix unique, coût moyen, quantité totale | propriétaire ; coût et quantité par Functions |
+| `products` | catalogue, prix unique, coût moyen, quantité totale ; catalogue de départ importable (`lib/data/starter_catalog.dart`) | propriétaire, super admin ; coût et quantité par Functions |
 | `stock` (`<boutique>_<produit>`) | quantité par boutique | Functions uniquement |
 | `movements` | historique de chaque mouvement de stock, corrections comprises (avant, après, motif) | Functions uniquement |
 | `sales` | ventes (prix payé, prix catalogue, réduction et motif), retours et échanges (lignes négatives pour les pièces rendues) | vendeur ; retours et échanges par Functions |

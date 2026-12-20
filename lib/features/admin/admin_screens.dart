@@ -10,6 +10,7 @@ import '../../data/providers.dart';
 import '../../models/models.dart';
 import '../owner/staff_dialogs.dart';
 import '../shell/view_switcher.dart';
+import '../../core/currency.dart';
 
 Tone roleTone(Role r) => switch (r) {
       Role.admin => Tone.danger,
@@ -34,6 +35,7 @@ class AdminHomeScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: appBar('Administration', subtitle: 'Bonjour ${me.name} · comptes, accès et vues', actions: [
+        const CurrencyToggle(),
         if (!ref.watch(isDemoProvider))
           IconButton(
             tooltip: 'Mode test : données fictives',
@@ -124,6 +126,22 @@ class AdminHomeScreen extends ConsumerWidget {
             const SectionTitle('Basculer de vue'),
             const SizedBox(height: 8),
             views,
+            const SizedBox(height: 16),
+            const SectionTitle('Catalogue'),
+            const SizedBox(height: 8),
+            AppCard(
+              padding: const EdgeInsets.all(8),
+              child: ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: AppColors.accentSoft,
+                  child: Icon(Icons.auto_awesome_motion_outlined, color: AppColors.accentDark, size: 20),
+                ),
+                title: const Text('Catalogue de départ', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('Importer les pièces classées par engin, marque et catégorie'),
+                trailing: const Icon(Icons.arrow_forward),
+                onTap: () => context.go('/admin/starter-catalog'),
+              ),
+            ),
           ]);
 
           return PageBody(children: [

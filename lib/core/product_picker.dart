@@ -55,7 +55,7 @@ class _ProductPickerDialogState extends ConsumerState<_ProductPickerDialog> {
                       return ListTile(
                         title: Text(p.name),
                         subtitle: Text(p.subtitle),
-                        trailing: Text(usd(p.price)),
+                        trailing: Text(money(p.price)),
                         onTap: () => Navigator.of(context).pop(p),
                       );
                     },

@@ -44,7 +44,7 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen> {
             AppCard(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 const Text('Total des dépenses', style: TextStyle(color: AppColors.muted, fontWeight: FontWeight.w500)),
-                Text(usd(total), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
+                Text(money(total), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
               ]),
             ),
             ChoiceRow<String?>(
@@ -63,7 +63,7 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen> {
                           style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text(
                           '${e.sourceLabel} · ${e.shopId == null ? 'Toutes les boutiques' : (names[e.shopId] ?? '')} · ${e.createdByName} · ${day(e.date)}'),
-                      trailing: Text(usd(e.amount), style: const TextStyle(fontWeight: FontWeight.w600)),
+                      trailing: Text(money(e.amount), style: const TextStyle(fontWeight: FontWeight.w600)),
                       // Une charge fixe payée se corrige dans Salaires et charges.
                       onTap: e.source == 'fixed' || !ref.watch(meProvider).can(ManagerPermission.shopExpenses)
                           ? null
@@ -219,7 +219,7 @@ Future<void> _editExpense(BuildContext context, WidgetRef ref, Expense e) async 
   if (action == null || !context.mounted) return;
   final repo = ref.read(repositoryProvider);
   if (action == 'delete') {
-    if (!await confirmAction(context, 'Supprimer cette dépense ?', '${usd(e.amount)} · ${e.category}. Elle sort du bénéfice.')) {
+    if (!await confirmAction(context, 'Supprimer cette dépense ?', '${money(e.amount)} · ${e.category}. Elle sort du bénéfice.')) {
       return;
     }
     if (context.mounted) await runAction(context, () => repo.deleteExpense(e), success: 'Dépense supprimée.');

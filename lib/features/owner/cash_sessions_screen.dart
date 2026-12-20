@@ -84,12 +84,12 @@ class _CashSessionsScreenState extends ConsumerState<CashSessionsScreen> {
                       subtitle: Text([
                         'Ouverte à ${shopTime(s.openedAt)}',
                         if (s.isClosed) 'fermée à ${shopTime(s.closedAt)}',
-                        if (s.isClosed) 'compté ${usd(s.counted)} · attendu ${usd(s.expected)}',
+                        if (s.isClosed) 'compté ${money(s.counted)} · attendu ${money(s.expected)}',
                         if (s.reopenCount > 0) 'rouverte ${s.reopenCount} fois',
                       ].join(' · ')),
                       trailing: s.isClosed
                           ? Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 8, children: [
-                              if (s.gap.abs() >= 0.01) Tag('Écart ${usd(s.gap)}', tone: Tone.danger),
+                              if (s.gap.abs() >= 0.01) Tag('Écart ${money(s.gap)}', tone: Tone.danger),
                               if (today) TextButton(onPressed: () => _reopen(s), child: const Text('Rouvrir')),
                             ])
                           : const Tag('Ouverte', tone: Tone.success),

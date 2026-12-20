@@ -66,7 +66,7 @@ class _DebtsScreenState extends ConsumerState<DebtsScreen> {
               final owed = list.fold<double>(0, (a, s) => a + s.debt!.remaining);
               return PageBody(maxWidth: 760, children: [
                 ..._filters(me, names, all),
-                if (list.isNotEmpty) ValueRow('${list.length} dette(s) ouverte(s)', 'Reste dû : ${usd(owed)}', bold: true),
+                if (list.isNotEmpty) ValueRow('${list.length} dette(s) ouverte(s)', 'Reste dû : ${money(owed)}', bold: true),
                 if (list.isEmpty)
                   EmptyState(all.isEmpty ? 'Aucune dette ouverte.' : 'Aucune dette ne correspond à cette recherche.'),
                 for (final s in list) _DebtTile(sale: s, shopName: me.isOwner ? names[s.shopId] : null, basePath: widget.basePath),
@@ -121,13 +121,13 @@ class _DebtsScreenState extends ConsumerState<DebtsScreen> {
           ..._filters(me, names, all),
           AppCard(
             child: Column(children: [
-              ValueRow('Dettes accordées (${list.length})', usd(sum(list, (d) => d.amount)), bold: true),
-              ValueRow('Déjà payé', usd(sum(list, (d) => d.paid)), valueColor: AppColors.success),
-              ValueRow('Non payé', usd(sum(list, (d) => d.remaining)), valueColor: AppColors.danger),
+              ValueRow('Dettes accordées (${list.length})', money(sum(list, (d) => d.amount)), bold: true),
+              ValueRow('Déjà payé', money(sum(list, (d) => d.paid)), valueColor: AppColors.success),
+              ValueRow('Non payé', money(sum(list, (d) => d.remaining)), valueColor: AppColors.danger),
               ValueRow('Entièrement payées', '$settled sur ${list.length}'),
               const Divider(),
               ValueRow('Versements reçus sur la période (${applied.length})',
-                  usd(applied.fold<double>(0, (a, p) => a + p.amount)),
+                  money(applied.fold<double>(0, (a, p) => a + p.amount)),
                   valueColor: AppColors.success),
             ]),
           ),
@@ -191,16 +191,16 @@ class _DebtTile extends StatelessWidget {
               style: const TextStyle(color: AppColors.muted, fontSize: 12),
             ),
             if (d.paid > 0)
-              Text('Payé ${usd(d.paid)} sur ${usd(d.amount)}', style: const TextStyle(color: AppColors.muted, fontSize: 12)),
+              Text('Payé ${money(d.paid)} sur ${money(d.amount)}', style: const TextStyle(color: AppColors.muted, fontSize: 12)),
           ]),
         ),
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
           if (d.status == 'paid') ...[
-            Text(usd(d.amount),
+            Text(money(d.amount),
                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16, color: AppColors.success)),
             const Text('payé', style: TextStyle(color: AppColors.muted, fontSize: 12)),
           ] else ...[
-            Text(usd(d.remaining), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+            Text(money(d.remaining), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
             const Text('reste dû', style: TextStyle(color: AppColors.muted, fontSize: 12)),
           ],
         ]),
@@ -279,11 +279,11 @@ class _DebtDetailScreenState extends ConsumerState<DebtDetailScreen> {
                   style: const TextStyle(color: AppColors.muted, fontSize: 12),
                 ),
                 const Divider(),
-                for (final l in s.lines) ValueRow('${l.name} × ${l.qty}', usd(l.total)),
+                for (final l in s.lines) ValueRow('${l.name} × ${l.qty}', money(l.total)),
                 const Divider(),
-                ValueRow('Total de la dette', usd(d.amount)),
-                ValueRow('Déjà payé', usd(d.paid), valueColor: AppColors.success),
-                ValueRow('Reste à payer', usd(d.remaining), bold: true),
+                ValueRow('Total de la dette', money(d.amount)),
+                ValueRow('Déjà payé', money(d.paid), valueColor: AppColors.success),
+                ValueRow('Reste à payer', money(d.remaining), bold: true),
                 if (s.dueDate != null)
                   ValueRow('Remboursement promis', day(s.dueDate), valueColor: s.isOverdue ? AppColors.danger : null),
               ]),
@@ -297,7 +297,7 @@ class _DebtDetailScreenState extends ConsumerState<DebtDetailScreen> {
                   labelText: 'Montant reçu du client',
                   suffixText: 'USD',
                   helperText: 'Le client peut payer une partie ; le reste restera dû.',
-                  errorText: tooMuch ? 'Le client ne doit que ${usd(d.remaining)}.' : null,
+                  errorText: tooMuch ? 'Le client ne doit que ${money(d.remaining)}.' : null,
                 ),
                 onChanged: (_) => setState(() {}),
               ),
@@ -315,8 +315,8 @@ class _DebtDetailScreenState extends ConsumerState<DebtDetailScreen> {
                           context,
                           () => ref.read(repositoryProvider).payDebt(seller: me, sale: s, amount: amount, mode: _mode),
                           success: amount >= d.remaining - 0.001
-                              ? 'Dette soldée : ${usd(amount)} encaissés.'
-                              : '${usd(amount)} encaissés, reste ${usd(d.remaining - amount)}.',
+                              ? 'Dette soldée : ${money(amount)} encaissés.'
+                              : '${money(amount)} encaissés, reste ${money(d.remaining - amount)}.',
                         );
                         _amount.clear();
                         setState(() {});
@@ -369,7 +369,7 @@ class _PaymentRow extends StatelessWidget {
           ]),
         ),
         Text(
-          usd(p.amount),
+          money(p.amount),
           style: TextStyle(
             fontWeight: FontWeight.w700,
             color: p.isRejected ? AppColors.muted : AppColors.success,

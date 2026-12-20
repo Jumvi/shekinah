@@ -12,6 +12,7 @@ import 'app/theme.dart';
 import 'core/config.dart';
 import 'data/server.dart';
 import 'firebase_options.dart';
+import 'core/currency.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -47,6 +48,7 @@ class GestionBoutiquesApp extends ConsumerWidget {
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       routerConfig: ref.watch(routerProvider),
+      builder: (context, child) => CurrencyScope(child: child ?? const SizedBox.shrink()),
       locale: const Locale('fr', 'FR'),
       supportedLocales: const [Locale('fr', 'FR')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,

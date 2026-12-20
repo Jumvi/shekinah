@@ -17,6 +17,7 @@ import '../features/owner/notices_screen.dart';
 import '../features/owner/requests_screen.dart';
 import '../features/owner/order_screens.dart';
 import '../features/owner/shops_screen.dart';
+import '../features/owner/starter_catalog_screen.dart';
 import '../features/owner/stock_screens.dart';
 import '../features/profile/profile_screen.dart';
 import '../features/owner/cash_sessions_screen.dart';
@@ -71,6 +72,7 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(path: 'users/new', builder: (_, __) => const UserFormScreen()),
             GoRoute(path: 'shops', builder: (_, __) => const ShopsScreen()),
             GoRoute(path: 'access', builder: (_, __) => const AdminAccessScreen()),
+            GoRoute(path: 'starter-catalog', builder: (_, __) => const StarterCatalogScreen()),
           ]),
           GoRoute(path: '/owner', builder: (_, __) => const DashboardScreen(), routes: [
             GoRoute(path: 'profit', builder: (_, __) => const ProfitDetailScreen()),
@@ -78,6 +80,7 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(path: 'expenses/new', builder: (_, __) => const AddExpenseScreen()),
             GoRoute(path: 'stock', builder: (_, __) => const OwnerStockScreen()),
             GoRoute(path: 'stock/new', builder: (_, __) => const ProductFormScreen()),
+            GoRoute(path: 'stock/starter', builder: (_, __) => const StarterCatalogScreen()),
             GoRoute(path: 'stock/alerts', builder: (_, __) => const StockAlertsScreen()),
             GoRoute(path: 'stock/order', builder: (_, __) => const SupplierOrderScreen()),
             GoRoute(

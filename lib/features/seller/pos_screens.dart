@@ -9,6 +9,7 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import '../../core/currency.dart';
 
 // ---------------------------------------------------------------------------
 // Panier
@@ -141,7 +142,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     );
 
     return Scaffold(
-      appBar: appBar('Caisse', subtitle: '${me.name} · ${names[me.shopId] ?? ''}'),
+      appBar: appBar('Caisse', subtitle: '${me.name} · ${names[me.shopId] ?? ''}', actions: const [CurrencyToggle()]),
       body: context.isPhone
           ? list
           : Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -190,7 +191,7 @@ class _PosTile extends StatelessWidget {
           ]),
         ),
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text(usd(product.price), style: const TextStyle(fontWeight: FontWeight.w600)),
+          Text(money(product.price), style: const TextStyle(fontWeight: FontWeight.w600)),
           if (out)
             InkWell(
               onTap: onElsewhere,
@@ -223,7 +224,7 @@ class _CartBar extends ConsumerWidget {
             Expanded(
               child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('Panier : ${cartPieces(cart)} pièces', style: const TextStyle(color: Color(0xFFC9D3E3), fontSize: 12)),
-                Text('${usd(total)} · ${cdf(total, rate)}',
+                Text('${money(total)} · ${DisplayCurrency.dollars ? cdf(total, rate) : usd(total)}',
                     style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700)),
               ]),
             ),
@@ -271,10 +272,10 @@ class CartPanel extends ConsumerWidget {
                         TextSpan(text: '${l.qty} × '),
                         if (l.discount > 0)
                           TextSpan(
-                              text: '${usd(l.product.price)} ',
+                              text: '${money(l.product.price)} ',
                               style: const TextStyle(decoration: TextDecoration.lineThrough, color: AppColors.muted)),
                         TextSpan(
-                            text: usd(l.unitPrice),
+                            text: money(l.unitPrice),
                             style: l.discount > 0 ? const TextStyle(color: AppColors.warning, fontWeight: FontWeight.w600) : null),
                         if (l.discount <= 0)
                           const TextSpan(text: ' · réduire', style: TextStyle(color: AppColors.info)),
@@ -284,15 +285,18 @@ class CartPanel extends ConsumerWidget {
                           icon: const Icon(Icons.remove_circle_outline),
                           onPressed: () => notifier.setQty(l.product.id, l.qty - 1),
                         ),
-                        Text(usd(l.total), style: const TextStyle(fontWeight: FontWeight.w600)),
+                        Text(money(l.total), style: const TextStyle(fontWeight: FontWeight.w600)),
                       ]),
                     ),
                 ]),
         ),
         const Divider(),
-        if (cartDiscount(cart) > 0) ValueRow('Réduction', usd(-cartDiscount(cart)), valueColor: AppColors.warning),
-        ValueRow('Total', usd(total), bold: true),
-        ValueRow('En francs congolais', cdf(total, rate), valueColor: AppColors.muted),
+        if (cartDiscount(cart) > 0) ValueRow('Réduction', money(-cartDiscount(cart)), valueColor: AppColors.warning),
+        ValueRow('Total', money(total), bold: true),
+        if (DisplayCurrency.dollars)
+          ValueRow('En francs congolais', cdf(total, rate), valueColor: AppColors.muted)
+        else
+          ValueRow('En dollars', usd(total), valueColor: AppColors.muted),
         if (onCheckout != null) ...[
           const SizedBox(height: 12),
           FilledButton(onPressed: cart.isEmpty ? null : onCheckout, child: const Text('Encaisser')),
@@ -338,7 +342,7 @@ class _PriceDialogState extends State<_PriceDialog> {
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Text('${widget.line.product.name} × ${widget.line.qty}', style: const TextStyle(fontWeight: FontWeight.w600)),
-            ValueRow('Prix catalogue', usd(catalog)),
+            ValueRow('Prix catalogue', money(catalog)),
             TextField(
               controller: _price,
               autofocus: true,
@@ -347,7 +351,7 @@ class _PriceDialogState extends State<_PriceDialog> {
                 labelText: 'Prix par pièce',
                 suffixText: 'USD',
                 errorText: price > catalog ? 'Pas plus que le prix catalogue' : null,
-                helperText: valid && price < catalog ? 'Réduction : ${usd((catalog - price) * widget.line.qty)}' : null,
+                helperText: valid && price < catalog ? 'Réduction : ${money((catalog - price) * widget.line.qty)}' : null,
               ),
               onChanged: (_) => setState(() {}),
             ),
@@ -389,7 +393,7 @@ class _ElsewhereSheet extends ConsumerWidget {
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text(product.name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-          Text('Prix : ${usd(product.price)} dans toutes les boutiques.', style: const TextStyle(color: AppColors.muted)),
+          Text('Prix : ${money(product.price)} dans toutes les boutiques.', style: const TextStyle(color: AppColors.muted)),
           const SizedBox(height: 12),
           AsyncView(
             value: stock,
@@ -464,7 +468,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
       body: PageBody(maxWidth: 640, children: [
         SizedBox(height: 320, child: Card(clipBehavior: Clip.antiAlias, child: const CartPanel())),
         if (discount > 0) ...[
-          SectionTitle('Motif de la réduction de ${usd(discount)}'),
+          SectionTitle('Motif de la réduction de ${money(discount)}'),
           ChoiceRow<String?>(
             options: discountReasons,
             selected: reason,
@@ -523,7 +527,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                         ),
                     success: mode == PaymentMode.debt
                         ? 'Dette envoyée au propriétaire pour confirmation.'
-                        : 'Vente enregistrée : ${usd(cartTotal(cart))}.',
+                        : 'Vente enregistrée : ${money(cartTotal(cart))}.',
                   );
                   ref.read(cartProvider.notifier).clear();
                   context.go('/seller');

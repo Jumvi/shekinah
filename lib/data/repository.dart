@@ -363,6 +363,29 @@ class Repository {
     return ref.id;
   }
 
+  /// Catalogue de départ : ajoute les pièces absentes (même nom, marque et engin), stock à 0,
+  /// et complète les listes engins, marques et catégories.
+  Future<ImportResult> importStarterProducts(List<Product> parts) async {
+    final existing = await _c('products').get();
+    final known = {for (final d in existing.docs) productKey(Product.fromDoc(d))};
+    final toAdd = [for (final p in parts) if (known.add(productKey(p))) p];
+    for (var i = 0; i < toAdd.length; i += 400) {
+      final batch = db.batch();
+      for (final p in toAdd.skip(i).take(400)) {
+        _addProduct(batch, p, null);
+      }
+      await batch.commit();
+    }
+    if (toAdd.isNotEmpty) {
+      await _c('settings').doc('catalog').set({
+        'engines': FieldValue.arrayUnion(toAdd.map((p) => p.engine).toSet().toList()),
+        'brands': FieldValue.arrayUnion(toAdd.map((p) => p.brand).toSet().toList()),
+        'categories': FieldValue.arrayUnion(toAdd.map((p) => p.category).toSet().toList()),
+      }, SetOptions(merge: true));
+    }
+    return (added: toAdd.length, skipped: parts.length - toAdd.length);
+  }
+
   /// Une nouvelle photo prend un nouvel identifiant : les copies gardées sur les appareils restent justes.
   Future<void> setProductPhoto(Product p, Uint8List photo) async {
     final batch = db.batch();
@@ -904,6 +927,9 @@ class Repository {
   Future<void> openShop(String uid, String shopId) => _c('users').doc(uid).update({'viewShopId': shopId});
 
   /// Propriétaire : réductions et corrections vues jusqu'à maintenant.
+  /// Francs ou dollars à l'écran : un choix de chaque personne, gardé sur son compte.
+  Future<void> setCurrency(String uid, String currency) => _c('users').doc(uid).update({'currency': currency});
+
   Future<void> markNoticesSeen(String uid) =>
       _c('users').doc(uid).update({'noticesSeenAt': FieldValue.serverTimestamp()});
 

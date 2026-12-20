@@ -11,6 +11,7 @@ import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
 import '../owner/requests_screen.dart' show requestTone;
+import '../../core/currency.dart';
 
 // ---------------------------------------------------------------------------
 // Menu de la caisse
@@ -31,7 +32,8 @@ class SellerMenuScreen extends ConsumerWidget {
           onTap: () => context.push(path),
         );
     return Scaffold(
-      appBar: appBar('Menu de la caisse', subtitle: '${me.name} · ${names[me.shopId] ?? ''}'),
+      appBar: appBar('Menu de la caisse',
+          subtitle: '${me.name} · ${names[me.shopId] ?? ''}', actions: const [CurrencyToggle()]),
       body: PageBody(maxWidth: 680, children: [
         Card(
           child: Column(children: [
@@ -91,8 +93,8 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Fermer la caisse ?'),
-        content: Text('Attendu ${usd(t.expected)} · compté ${usd(counted)}'
-            '${gap.abs() >= 0.01 ? ' · écart ${usd(gap)}' : ''}.\n\n'
+        content: Text('Attendu ${money(t.expected)} · compté ${money(counted)}'
+            '${gap.abs() >= 0.01 ? ' · écart ${money(gap)}' : ''}.\n\n'
             'Après la fermeture, plus aucune vente, dépense ni encaissement aujourd’hui : '
             'la caisse ne se rouvre que demain (ou par le propriétaire).'),
         actions: [
@@ -140,21 +142,21 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
         if (session != null)
           InfoNote(
             text: closed
-                ? 'Caisse fermée à ${shopTime(session.closedAt)} : compté ${usd(session.counted)}, '
-                    'écart ${usd(session.gap)}. Elle s’ouvrira demain après votre pointage.'
+                ? 'Caisse fermée à ${shopTime(session.closedAt)} : compté ${money(session.counted)}, '
+                    'écart ${money(session.gap)}. Elle s’ouvrira demain après votre pointage.'
                 : 'Caisse ouverte depuis ${shopTime(session.openedAt)}'
                     '${session.reopenCount > 0 ? ' (rouverte par le propriétaire à ${shopTime(session.reopenedAt)})' : ''}.',
             tone: closed ? Tone.warning : Tone.success,
           ),
         AppCard(
           child: Column(children: [
-            ValueRow('Ventes en espèces', usd(t.salesCash)),
-            ValueRow('Ventes Mobile Money', usd(t.salesMobile)),
-            if (t.debtCash > 0) ValueRow('Dettes encaissées (espèces)', usd(t.debtCash)),
-            if (t.debtMobile > 0) ValueRow('Dettes encaissées (Mobile Money)', usd(t.debtMobile)),
-            ValueRow('Dépenses de caisse', usd(-t.expensesCash), valueColor: AppColors.muted),
+            ValueRow('Ventes en espèces', money(t.salesCash)),
+            ValueRow('Ventes Mobile Money', money(t.salesMobile)),
+            if (t.debtCash > 0) ValueRow('Dettes encaissées (espèces)', money(t.debtCash)),
+            if (t.debtMobile > 0) ValueRow('Dettes encaissées (Mobile Money)', money(t.debtMobile)),
+            ValueRow('Dépenses de caisse', money(-t.expensesCash), valueColor: AppColors.muted),
             const Divider(),
-            ValueRow('Attendu dans le tiroir', usd(t.expected), bold: true),
+            ValueRow('Attendu dans le tiroir', money(t.expected), bold: true),
           ]),
         ),
         const Text('Le Mobile Money n’entre pas dans le tiroir : il est compté à part.',
@@ -177,7 +179,7 @@ class _CashRegisterScreenState extends ConsumerState<CashRegisterScreen> {
           ),
           if (counted != null && (counted - t.expected).abs() >= 0.01)
             InfoNote(
-              text: 'Écart de ${usd(counted - t.expected)} : il sera signalé au propriétaire.',
+              text: 'Écart de ${money(counted - t.expected)} : il sera signalé au propriétaire.',
               tone: Tone.danger,
             ),
           FilledButton(
@@ -258,7 +260,7 @@ class _ReturnExchangeScreenState extends ConsumerState<ReturnExchangeScreen> {
             final p = await pickProduct(context);
             if (p != null) onPick(p);
           },
-          child: Text(value == null ? 'Choisir la pièce' : '${value.name} · ${usd(value.price)}'),
+          child: Text(value == null ? 'Choisir la pièce' : '${value.name} · ${money(value.price)}'),
         ),
         Row(children: [
           const Text('Quantité'),
@@ -307,7 +309,7 @@ class _ReturnExchangeScreenState extends ConsumerState<ReturnExchangeScreen> {
           _productField('Pièce donnée en échange', given, (p) => setState(() => given = p), givenQty,
               (q) => setState(() => givenQty = q)),
         if (exchange && returned != null && given != null)
-          ValueRow('Différence à payer par le client', usd(diff), bold: true),
+          ValueRow('Différence à payer par le client', money(diff), bold: true),
         TextField(
           controller: _reason,
           decoration: const InputDecoration(labelText: 'Motif'),
@@ -324,7 +326,7 @@ class _ReturnExchangeScreenState extends ConsumerState<ReturnExchangeScreen> {
                   final r = returned!;
                   final summary = exchange
                       ? '${r.name} contre ${given!.name}'
-                      : '${r.name} × $returnedQty · ${usd(paid * returnedQty)}';
+                      : '${r.name} × $returnedQty · ${money(paid * returnedQty)}';
                   final payload = exchange
                       ? {
                           'inProductId': r.id,

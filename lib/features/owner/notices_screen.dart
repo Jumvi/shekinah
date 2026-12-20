@@ -50,18 +50,18 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
 
     Widget sale(Sale s) => AppCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            _header('Réduction de ${usd(s.discountTotal)}', s.createdAt),
+            _header('Réduction de ${money(s.discountTotal)}', s.createdAt),
             Text('${names[s.shopId] ?? ''} · ${s.sellerName} · ${dayTime(s.createdAt)}',
                 style: const TextStyle(color: AppColors.muted, fontSize: 12)),
             const SizedBox(height: 8),
             for (final l in s.lines.where((l) => l.discount > 0)) ...[
-              ValueRow('${l.name} × ${l.qty}', '${usd(l.listPrice!)} → ${usd(l.unitPrice)}'),
+              ValueRow('${l.name} × ${l.qty}', '${money(l.listPrice!)} → ${money(l.unitPrice)}'),
               if (l.unitCost != null && l.unitPrice < l.unitCost!)
-                Text('Vendu sous le coût de revient (${usd(l.unitCost!)})',
+                Text('Vendu sous le coût de revient (${money(l.unitCost!)})',
                     style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600)),
             ],
             const Divider(),
-            ValueRow('Total payé', usd(s.total), bold: true),
+            ValueRow('Total payé', money(s.total), bold: true),
             if (s.discountUndeclared)
               const InfoNote(
                 text: 'Prix sous le catalogue, non signalé par le vendeur. Le prix a aussi pu changer juste avant la vente.',
@@ -93,7 +93,7 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
             Text('${names[p.shopId] ?? ''} · ${p.sellerName} · ${dayTime(p.createdAt)}',
                 style: const TextStyle(color: AppColors.muted, fontSize: 12)),
             const SizedBox(height: 8),
-            ValueRow('Versement (${p.modeLabel})', usd(p.amount),
+            ValueRow('Versement (${p.modeLabel})', money(p.amount),
                 bold: true, valueColor: p.isRejected ? AppColors.muted : AppColors.success),
             if (p.isRejected) Text('Refusé : ${p.reason}', style: const TextStyle(color: AppColors.danger)),
           ]),

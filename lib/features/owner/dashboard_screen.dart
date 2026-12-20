@@ -9,6 +9,7 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
+import '../../core/currency.dart';
 
 /// Tableau de bord du propriétaire : toutes les boutiques, filtres de période et de boutique.
 class DashboardScreen extends ConsumerWidget {
@@ -19,7 +20,8 @@ class DashboardScreen extends ConsumerWidget {
     final shopId = ref.watch(dashboardShopProvider);
     final shopName = shopId == null ? 'Toutes les boutiques' : (ref.watch(shopNamesProvider)[shopId] ?? '');
     return Scaffold(
-      appBar: appBar('Tableau de bord', subtitle: '$shopName · ${ref.watch(periodProvider).label}'),
+      appBar: appBar('Tableau de bord',
+          subtitle: '$shopName · ${ref.watch(periodProvider).label}', actions: const [CurrencyToggle()]),
       body: const DashboardView(),
     );
   }
@@ -67,7 +69,7 @@ class _DashboardContent extends ConsumerWidget {
     final kpis = AdaptiveGrid(minItemWidth: 200, maxColumns: 3, children: [
       KpiCard(
         label: 'Chiffre d’affaires',
-        value: usd(r.revenue),
+        value: money(r.revenue),
         caption: 'Voir par boutique',
         icon: Icons.trending_up,
         tone: Tone.info,
@@ -76,7 +78,7 @@ class _DashboardContent extends ConsumerWidget {
       KpiCard(
         label: 'Ventes',
         value: integer(r.salesCount),
-        caption: r.salesCount == 0 ? 'Aucune vente' : 'Panier moyen ${usd(r.revenue / r.salesCount)}',
+        caption: r.salesCount == 0 ? 'Aucune vente' : 'Panier moyen ${money(r.revenue / r.salesCount)}',
         icon: Icons.shopping_cart_outlined,
         tone: Tone.info,
         onTap: () => _showSalesBreakdown(context, r),
@@ -91,7 +93,7 @@ class _DashboardContent extends ConsumerWidget {
       ),
       KpiCard(
         label: 'Valeur du stock',
-        value: usd(r.stockValue),
+        value: money(r.stockValue),
         caption: '${integer(r.stockPieces)} pièces · au coût d’achat',
         icon: Icons.inventory_2_outlined,
         tone: Tone.success,
@@ -99,7 +101,7 @@ class _DashboardContent extends ConsumerWidget {
       ),
       KpiCard(
         label: 'Dépenses',
-        value: usd(r.expenses),
+        value: money(r.expenses),
         caption: 'Caisse et propriétaire',
         icon: Icons.receipt_long_outlined,
         tone: Tone.danger,
@@ -107,7 +109,7 @@ class _DashboardContent extends ConsumerWidget {
       ),
       KpiCard(
         label: 'Bénéfice réel',
-        value: usd(r.realProfit),
+        value: money(r.realProfit),
         caption: 'Après les charges',
         icon: Icons.account_balance_wallet_outlined,
         tone: Tone.success,
@@ -124,7 +126,7 @@ class _DashboardContent extends ConsumerWidget {
     final debts = AdaptiveGrid(minItemWidth: 200, maxColumns: 4, children: [
       KpiCard(
         label: 'Dettes accordées',
-        value: usd(d.granted),
+        value: money(d.granted),
         caption: d.grantedCount == 0 ? 'Aucune vente à crédit' : '${integer(d.grantedCount)} vente(s) à crédit',
         icon: Icons.handshake_outlined,
         tone: Tone.info,
@@ -132,7 +134,7 @@ class _DashboardContent extends ConsumerWidget {
       ),
       KpiCard(
         label: 'Dettes payées',
-        value: usd(d.repaid),
+        value: money(d.repaid),
         caption: '${integer(d.repaidCount)} versement(s) reçu(s)',
         icon: Icons.check_circle_outline,
         tone: Tone.success,
@@ -140,7 +142,7 @@ class _DashboardContent extends ConsumerWidget {
       ),
       KpiCard(
         label: 'Dettes non payées',
-        value: usd(d.unpaid),
+        value: money(d.unpaid),
         caption: d.grantedCount == 0
             ? 'Sur les dettes de la période'
             : '${integer(d.grantedCount - d.settledCount)} dette(s) de la période pas soldée(s)',
@@ -151,7 +153,7 @@ class _DashboardContent extends ConsumerWidget {
       ),
       KpiCard(
         label: 'Reste dû au total',
-        value: usd(d.outstanding),
+        value: money(d.outstanding),
         caption: '${integer(d.outstandingCount)} dette(s) ouverte(s), toutes dates',
         icon: Icons.account_balance_outlined,
         tone: Tone.warning,
@@ -165,7 +167,7 @@ class _DashboardContent extends ConsumerWidget {
           ? const EmptyState('Aucune vente sur la période.')
           : BarList(items: [
               for (final s in r.byShop)
-                (label: s.shopName, value: s.revenue, display: '${usd(s.revenue)} · ${integer(s.pieces)} pièces'),
+                (label: s.shopName, value: s.revenue, display: '${money(s.revenue)} · ${integer(s.pieces)} pièces'),
             ]),
     );
 
@@ -212,7 +214,7 @@ class _DashboardContent extends ConsumerWidget {
             const Text('Ventes par boutique', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
             const SizedBox(height: 12),
             for (final s in r.byShop) ...[
-              ValueRow(s.shopName, usd(s.revenue), bold: true),
+              ValueRow(s.shopName, money(s.revenue), bold: true),
               Text('${integer(s.pieces)} pièces vendues', style: const TextStyle(color: AppColors.muted, fontSize: 12)),
               const SizedBox(height: 8),
             ],
@@ -318,40 +320,40 @@ class ProfitDetailScreen extends ConsumerWidget {
         builder: (r) => PageBody(maxWidth: 760, children: [
           AppCard(
             child: Column(children: [
-              ValueRow('Ventes', usd(r.revenue)),
-              ValueRow('Coût d’achat des pièces vendues', usd(-r.cogs), valueColor: AppColors.muted),
-              ValueRow('Part des dépenses portée par ces pièces', usd(-r.allocatedExpenses), valueColor: AppColors.muted),
+              ValueRow('Ventes', money(r.revenue)),
+              ValueRow('Coût d’achat des pièces vendues', money(-r.cogs), valueColor: AppColors.muted),
+              ValueRow('Part des dépenses portée par ces pièces', money(-r.allocatedExpenses), valueColor: AppColors.muted),
               const Divider(),
-              ValueRow('Bénéfice réel', usd(r.realProfit),
+              ValueRow('Bénéfice réel', money(r.realProfit),
                   bold: true, valueColor: r.realProfit >= 0 ? AppColors.success : AppColors.danger),
             ]),
           ),
           InfoNote(
-            text: 'Les ${usd(r.expenses)} de dépenses sont répartis au prorata de la valeur d’achat : '
-                '${usd(r.cogs)} de pièces vendues et ${usd(r.stockValue)} de stock. '
-                'Les pièces vendues portent ${percent(r.soldShare)}, soit ${usd(r.allocatedExpenses)}.',
+            text: 'Les ${money(r.expenses)} de dépenses sont répartis au prorata de la valeur d’achat : '
+                '${money(r.cogs)} de pièces vendues et ${money(r.stockValue)} de stock. '
+                'Les pièces vendues portent ${percent(r.soldShare)}, soit ${money(r.allocatedExpenses)}.',
           ),
           AppCard(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              ValueRow('Dépenses restant sur le stock', usd(r.expensesLeftOnStock)),
+              ValueRow('Dépenses restant sur le stock', money(r.expensesLeftOnStock)),
               const Text('Comptées le jour où ces pièces seront vendues.', style: TextStyle(color: AppColors.muted, fontSize: 13)),
             ]),
           ),
           AppCard(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              ValueRow('Résultat simple de la période', usd(r.simpleResult)),
+              ValueRow('Résultat simple de la période', money(r.simpleResult)),
               const Text('Ventes − achats des pièces vendues − toutes les dépenses de la période.',
                   style: TextStyle(color: AppColors.muted, fontSize: 13)),
             ]),
           ),
           const SectionTitle('Bénéfice réel par boutique'),
-          AppCard(child: Column(children: [for (final s in r.byShop) ValueRow(s.shopName, usd(s.realProfit))])),
+          AppCard(child: Column(children: [for (final s in r.byShop) ValueRow(s.shopName, money(s.realProfit))])),
           const SectionTitle('Dépenses par origine'),
           AppCard(
             child: Column(children: [
-              ValueRow('Caisse', usd(r.expensesBySource['cash'] ?? 0)),
-              ValueRow('Propriétaire', usd(r.expensesBySource['owner'] ?? 0)),
-              ValueRow('Charges fixes', usd(r.expensesBySource['fixed'] ?? 0)),
+              ValueRow('Caisse', money(r.expensesBySource['cash'] ?? 0)),
+              ValueRow('Propriétaire', money(r.expensesBySource['owner'] ?? 0)),
+              ValueRow('Charges fixes', money(r.expensesBySource['fixed'] ?? 0)),
             ]),
           ),
         ]),

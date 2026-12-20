@@ -56,6 +56,11 @@ service cloud.firestore {
           (isOwner() || hasPerm('notices')) && request.auth.uid == uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['noticesSeenAt'])
           && request.resource.data.noticesSeenAt == request.time
+        ) || (
+          // Chacun choisit d'afficher les montants en francs ou en dollars.
+          active() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currency'])
+          && request.resource.data.currency in ['CDF', 'USD']
         );
       allow create, delete: if false;
     }
@@ -132,14 +137,15 @@ service cloud.firestore {
       // Taux du dollar, et nouvelles valeurs du catalogue pour un produit ajouté par le gérant.
       allow write: if docId == 'app' && hasPerm('exchangeRate')
         && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['usdToCdf']);
-      allow write: if docId == 'catalog' && (hasPerm('createProduct') || hasPerm('orders'))
+      allow write: if docId == 'catalog' && (isAdmin() || hasPerm('createProduct') || hasPerm('orders'))
         && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['engines', 'brands', 'categories']);
     }
     match /products/{productId} {
       allow read: if active();
       // Le prix est unique : seul le propriétaire le fixe. Les champs calculés
       // (avgCost, totalQty) sont tenus par les Cloud Functions.
-      allow create: if (isOwner() || hasPerm('createProduct') || hasPerm('orders'))
+      // Le super admin peut aussi importer le catalogue de départ.
+      allow create: if (isOwner() || isAdmin() || hasPerm('createProduct') || hasPerm('orders'))
         && request.resource.data.avgCost == 0 && request.resource.data.totalQty == 0;
       allow update: if isOwner()
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['avgCost', 'totalQty']);

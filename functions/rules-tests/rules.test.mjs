@@ -19,6 +19,7 @@ before(async () => {
   await write(null, 'users/gerant', user('manager', 's1'));
   await write(null, 'users/patron', user('owner', null));
   await write(null, 'users/renvoye', user('seller', 's1', false));
+  await write(null, 'users/admin', {...user('admin', null), viewRole: 'admin'});
   await write(null, 'products/p1', {name: 'Pneu', price: 35});
   await write(null, 'settings/attendance', allDay);
   for (const uid of ['vendeur', 'tardif']) {
@@ -127,4 +128,20 @@ test('un compte désactivé ne lit plus rien et n’écrit plus rien', async () 
   // Il lit encore son propre profil : l'application voit la suspension et le déconnecte.
   assert.equal(await read('renvoye', 'users/renvoye'), true);
   assert.equal(await read('vendeur', 'products/p1'), true);
+});
+
+test('catalogue de départ : le super admin ajoute des pièces et des marques, pas le vendeur', async () => {
+  const part = {name: 'Triangle avant', reference: 'SK-SUS-001', engine: 'Tricycle', brand: 'SK', category: 'Suspension & direction',
+    price: 26.81, avgCost: 0, totalQty: 0, photoUrl: null, active: true, createdAt: SERVER_TIME};
+  assert.equal(await write('admin', 'products/depart1', part, 'set'), true);
+  assert.equal(await write('admin', 'products/depart2', {...part, totalQty: 5}, 'set'), false);
+  assert.equal(await write('vendeur', 'products/depart3', part, 'set'), false);
+  assert.equal(await write('admin', 'settings/catalog', {brands: ['SK']}, 'set'), true);
+});
+
+test('chacun choisit la monnaie d’affichage, rien d’autre', async () => {
+  assert.equal(await write('vendeur', 'users/vendeur', {currency: 'USD'}, 'update'), true);
+  assert.equal(await write('vendeur', 'users/vendeur', {currency: 'EUR'}, 'update'), false);
+  assert.equal(await write('vendeur', 'users/gerant', {currency: 'USD'}, 'update'), false);
+  assert.equal(await write('vendeur', 'users/vendeur', {currency: 'CDF', role: 'owner'}, 'update'), false);
 });

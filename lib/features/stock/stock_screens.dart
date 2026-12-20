@@ -12,6 +12,7 @@ import '../../models/models.dart';
 import '../owner/dashboard_screen.dart' show DashboardView;
 import '../owner/shop_location_screen.dart';
 import '../owner/admin_screens.dart' show editUsdRate;
+import '../../core/currency.dart';
 
 // ---------------------------------------------------------------------------
 // Accueil du gérant et du magasinier
@@ -99,6 +100,7 @@ class StockHomeScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: appBar('Stock de la boutique', subtitle: '${me.name} · ${roleLabel(me.role)} · ${names[shopId] ?? ''}', actions: [
+        const CurrencyToggle(),
         IconButton(tooltip: 'Mes demandes', icon: const Icon(Icons.fact_check_outlined), onPressed: () => context.push('/stock/requests')),
         IconButton(tooltip: 'Se déconnecter', icon: const Icon(Icons.logout), onPressed: ref.watch(signOutProvider)),
       ]),

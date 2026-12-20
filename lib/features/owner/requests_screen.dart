@@ -23,15 +23,15 @@ String requestDetail(AppRequest r) {
       return 'Motif : ${p['reason'] ?? 'non précisé'}';
     case 'exchange':
       final diff = ((p['outQty'] ?? 0) as num) * ((p['outPrice'] ?? 0) as num) - ((p['inQty'] ?? 0) as num) * ((p['inPrice'] ?? 0) as num);
-      return 'Rend : ${p['inName']} × ${p['inQty']} · Reçoit : ${p['outName']} × ${p['outQty']} · différence ${usd(diff)}';
+      return 'Rend : ${p['inName']} × ${p['inQty']} · Reçoit : ${p['outName']} × ${p['outQty']} · différence ${money(diff)}';
     case 'debt':
       final discount = (p['discountTotal'] as num?) ?? 0;
       return 'Vente à crédit : les pièces ne sortent du stock qu’après votre confirmation.'
-          '${discount > 0 ? '\nRéduction de ${usd(discount)} · motif : ${p['discountReason'] ?? 'non signalée par le vendeur'}' : ''}';
+          '${discount > 0 ? '\nRéduction de ${money(discount)} · motif : ${p['discountReason'] ?? 'non signalée par le vendeur'}' : ''}';
     case 'manager_change':
-      if (p['action'] == 'setPrice') return 'Nouveau prix proposé : ${usd((p['price'] as num?) ?? 0)}';
+      if (p['action'] == 'setPrice') return 'Nouveau prix proposé : ${money((p['price'] as num?) ?? 0)}';
       final prod = (p['product'] as Map?) ?? const {};
-      return 'Nouveau produit · ${prod['brand'] ?? ''} · ${prod['category'] ?? ''} · prix proposé ${usd((prod['price'] as num?) ?? 0)}';
+      return 'Nouveau produit · ${prod['brand'] ?? ''} · ${prod['category'] ?? ''} · prix proposé ${money((prod['price'] as num?) ?? 0)}';
     default:
       return '';
   }
