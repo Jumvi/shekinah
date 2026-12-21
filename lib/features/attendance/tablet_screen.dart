@@ -172,7 +172,9 @@ class _PunchDialog extends ConsumerStatefulWidget {
 
 class _PunchDialogState extends ConsumerState<_PunchDialog> {
   final _code = TextEditingController();
-  late final Future<PunchPosition?> _position = ref.read(punchDeviceProvider).position();
+  late final Future<PunchPosition?> _position = _findPosition();
+  bool _locating = true;
+  PunchPosition? _found;
   CameraController? _camera;
   bool _cameraFailed = false;
   bool _busy = false;
@@ -187,9 +189,25 @@ class _PunchDialogState extends ConsumerState<_PunchDialog> {
     if (widget.member.hasPunchCode && !ref.read(isDemoProvider)) _openCamera();
   }
 
+  Future<PunchPosition?> _findPosition() async {
+    final result = await ref.read(punchDeviceProvider).locate(onProgress: (p) {
+      if (mounted) setState(() => _found = p);
+    });
+    if (mounted) {
+      setState(() {
+        _locating = false;
+        _found = result.position;
+      });
+    }
+    return result.position;
+  }
+
   Future<void> _openCamera() async {
     CameraController? c;
     try {
+      // Une seule demande d'autorisation à la fois : la position d'abord, la caméra ensuite.
+      await ref.read(punchDeviceProvider).access().timeout(const Duration(seconds: 30), onTimeout: () => null);
+      if (!mounted) return;
       final cameras = await availableCameras();
       final front = cameras.where((x) => x.lensDirection == CameraLensDirection.front).firstOrNull ?? cameras.first;
       c = CameraController(front, ResolutionPreset.low, enableAudio: false);
@@ -236,7 +254,8 @@ class _PunchDialogState extends ConsumerState<_PunchDialog> {
         shopId: t.shopId,
         type: type,
         at: at,
-        position: await _position,
+        // La recherche revient toujours d'elle-même ; cette limite n'est qu'une sécurité.
+        position: await _position.timeout(const Duration(seconds: 25), onTimeout: () => null),
         tabletId: t.tabletId,
         code: _code.text,
         signature: signPunch(t.secret, uid: widget.member.uid, type: type, at: at, proof: t.tabletId),
@@ -286,6 +305,8 @@ class _PunchDialogState extends ConsumerState<_PunchDialog> {
                   : 'Votre photo est prise à la validation.',
               tone: _cameraFailed ? Tone.warning : Tone.info,
             ),
+          const SizedBox(height: 8),
+          _PositionStatus(locating: _locating, found: _found),
           const SizedBox(height: 16),
           ChoiceRow<PunchType>(
             options: PunchType.values,
@@ -319,5 +340,28 @@ class _PunchDialogState extends ConsumerState<_PunchDialog> {
         ),
       ],
     );
+  }
+}
+
+/// Où en est la position, sous la photo.
+class _PositionStatus extends StatelessWidget {
+  const _PositionStatus({required this.locating, required this.found});
+
+  final bool locating;
+  final PunchPosition? found;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = found;
+    final (icon, color, text) = p != null
+        ? (Icons.location_on, AppColors.success, 'Position trouvée (± ${p.accuracy.round()} m)')
+        : locating
+            ? (Icons.location_searching, AppColors.muted, 'Recherche de la position…')
+            : (Icons.location_off, AppColors.danger, 'Position introuvable : le pointage sera signalé « sans GPS ».');
+    return Row(children: [
+      Icon(icon, size: 16, color: color),
+      const SizedBox(width: 6),
+      Expanded(child: Text(text, style: TextStyle(fontSize: 12, color: color))),
+    ]);
   }
 }

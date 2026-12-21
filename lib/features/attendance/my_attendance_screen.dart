@@ -6,6 +6,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import '../../app/theme.dart';
 import '../../core/attendance.dart';
 import '../../core/format.dart';
+import '../../core/locate.dart';
 import '../../core/period.dart';
 import '../../core/responsive.dart';
 import '../../core/widgets.dart';
@@ -37,10 +38,19 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
     setState(() => busy = true);
     try {
       // Hors du périmètre, le pointage n'est même pas proposé ; le serveur refuse de toute façon.
-      final position = await device.position();
+      final located = await showDialog<LocateResult>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => LocatingDialog(type: type),
+      );
+      if (located == null || !mounted) return; // annulé
+      final position = located.position;
       final shop = (ref.read(shopsProvider).valueOrNull ?? const <Shop>[]).where((s) => s.id == me.shopId).firstOrNull;
       final refusal = positionRefusal(shop, position);
-      if (refusal != null) return say(refusal);
+      if (refusal != null) {
+        final issue = located.issue;
+        return say(issue == null ? refusal : locationIssueText(issue, retry: 'Touchez de nouveau « Pointer »'));
+      }
       String? qr;
       if (ref.read(isDemoProvider)) {
         if (!await _explainDemoPunch()) return;
@@ -194,6 +204,49 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
           },
         ),
       ]),
+    );
+  }
+}
+
+/// « Pointer mon arrivée » : recherche de la position, avec la précision qui s'affine.
+/// Se ferme seul avec le résultat (toujours en ~20 s au plus) ; « Annuler » renvoie null.
+class LocatingDialog extends ConsumerStatefulWidget {
+  const LocatingDialog({super.key, required this.type});
+
+  final PunchType type;
+
+  @override
+  ConsumerState<LocatingDialog> createState() => _LocatingDialogState();
+}
+
+class _LocatingDialogState extends ConsumerState<LocatingDialog> {
+  PunchPosition? _best;
+
+  @override
+  void initState() {
+    super.initState();
+    ref.read(punchDeviceProvider).locate(onProgress: (p) {
+      if (mounted) setState(() => _best = p);
+    }).then((result) {
+      if (mounted) Navigator.of(context).pop(result);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final best = _best;
+    return AlertDialog(
+      title: Text('Pointer mon ${widget.type.label.toLowerCase()}'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        const LinearProgressIndicator(),
+        const SizedBox(height: 16),
+        const Text('Recherche de votre position… Restez dans la boutique, près d’une fenêtre si possible.'),
+        if (best != null) ...[
+          const SizedBox(height: 8),
+          Text('Position à ${best.accuracy.round()} m près…', style: const TextStyle(color: AppColors.muted)),
+        ],
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Annuler'))],
     );
   }
 }

@@ -10,10 +10,10 @@ import '../../app/theme.dart';
 import '../../core/drc_places.dart';
 import '../../core/format.dart';
 import '../../core/geocode.dart';
+import '../../core/locate.dart';
 import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
-import '../../data/punch_device.dart';
 import '../../models/models.dart';
 import 'place_fields.dart';
 
@@ -275,17 +275,8 @@ class _ShopLocationScreenState extends ConsumerState<ShopLocationScreen> {
     _place(LatLng(found.lat, found.lng), gps: found.accuracy);
   }
 
-  String _issueText(LocationIssue issue) => switch (issue) {
-        LocationIssue.serviceOff =>
-          'La localisation de l’appareil est éteinte. Activez-la (« Position » dans les réglages rapides), puis réessayez.',
-        LocationIssue.denied => 'Vous avez refusé l’accès à la position. Touchez de nouveau « Je suis sur place » '
-            'et choisissez « Autoriser ».',
-        LocationIssue.blocked => kIsWeb
-            ? 'La position est bloquée pour ce site. Touchez le cadenas (ou ⓘ) à gauche de l’adresse du site, '
-                'mettez « Position » sur « Autoriser », rechargez la page, puis réessayez.'
-            : 'La position est bloquée pour l’application. Ouvrez Réglages › Applications › La Shekinah GFS › '
-                'Autorisations › Position › « Autoriser », puis réessayez.',
-      };
+  String _issueText(LocationIssue issue) =>
+      locationIssueText(issue, retry: 'Touchez de nouveau « Je suis sur place »', web: kIsWeb);
 
   Future<void> _save() async {
     final radius = int.tryParse(_radius.text.trim());

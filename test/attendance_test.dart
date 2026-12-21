@@ -163,7 +163,12 @@ void main() {
 
       await open(Role.seller, '/seller/attendance', 'Pointer mon arrivée');
       await tester.tap(find.text('Pointer mon arrivée'));
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      expect(find.textContaining('Recherche de votre position'), findsOneWidget);
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+      expect(find.textContaining('Recherche de votre position'), findsNothing); // fermé seul, position trouvée
       expect(find.textContaining('Arrivée enregistrée'), findsNothing); // rien avant le scan et l'empreinte
       await tester.tap(find.text('Simuler le scan et l’empreinte'));
       for (var i = 0; i < 4; i++) {

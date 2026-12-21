@@ -6,25 +6,16 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:local_auth/local_auth.dart';
 
+import '../core/locate.dart';
 import '../models/models.dart';
+
+export '../core/locate.dart' show LocationIssue;
 
 /// Tablette enregistrée par le propriétaire : sa clé signe les QR et les pointages.
 typedef TabletRegistration = ({String tabletId, String secret, String shopId});
 
-/// Pourquoi la position n'est pas disponible.
-enum LocationIssue {
-  /// Localisation de l'appareil éteinte.
-  serviceOff,
-
-  /// Refusée cette fois-ci : on peut redemander.
-  denied,
-
-  /// Refusée pour de bon : à rétablir dans les réglages du navigateur ou du téléphone.
-  blocked,
-}
-
 /// Ce que l'appareil fournit pour pointer. Les clés restent dans son coffre sécurisé.
-class PunchDevice {
+class PunchDevice implements PositionSource {
   static const _storage = FlutterSecureStorage();
 
   Future<String?> read(String key) async {
@@ -59,8 +50,14 @@ class PunchDevice {
     }
   }
 
+  /// Demande d'accès en cours : une seule à la fois, sinon Android peut ne jamais répondre à l'une d'elles.
+  static Future<LocationIssue?>? _pendingAccess;
+
   /// Accès à la position, demandé si besoin ; null s'il est permis.
-  Future<LocationIssue?> locationAccess() async {
+  @override
+  Future<LocationIssue?> access() => _pendingAccess ??= _askAccess().whenComplete(() => _pendingAccess = null);
+
+  Future<LocationIssue?> _askAccess() async {
     try {
       if (!await Geolocator.isLocationServiceEnabled()) return LocationIssue.serviceOff;
       var permission = await Geolocator.checkPermission();
@@ -73,38 +70,52 @@ class PunchDevice {
     }
   }
 
+  /// Ancien nom de [access].
+  Future<LocationIssue?> locationAccess() => access();
+
+  static PunchPosition _toPunch(Position p) =>
+      PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked);
+
+  static LocationSettings _settings(LocationAccuracy accuracy, {Duration? timeLimit}) =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+          ? AndroidSettings(accuracy: accuracy, intervalDuration: const Duration(seconds: 1), timeLimit: timeLimit)
+          : LocationSettings(accuracy: accuracy, timeLimit: timeLimit);
+
+  @override
+  Future<({PunchPosition position, DateTime at})?> lastKnown() async {
+    if (kIsWeb) return null; // non disponible dans un navigateur
+    final p = await Geolocator.getLastKnownPosition();
+    return p == null ? null : (position: _toPunch(p), at: p.timestamp);
+  }
+
   /// Positions successives, de plus en plus précises tant que le GPS s'affine.
-  Stream<PunchPosition> watchPosition() => Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.best),
-      ).map((p) => PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked));
+  @override
+  Stream<PunchPosition> fixes() => Geolocator.getPositionStream(locationSettings: _settings(LocationAccuracy.best))
+      .map(_toPunch);
+
+  /// Ancien nom de [fixes].
+  Stream<PunchPosition> watchPosition() => fixes();
 
   /// Position approximative (réseau, wifi), quand le GPS ne répond pas.
-  Future<PunchPosition?> roughPosition() async {
+  @override
+  Future<PunchPosition?> rough() async {
     try {
-      final p = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium, timeLimit: Duration(seconds: 15)),
-      );
-      return PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked);
+      return _toPunch(await Geolocator.getCurrentPosition(
+          locationSettings: _settings(LocationAccuracy.medium, timeLimit: const Duration(seconds: 15))));
     } catch (_) {
       return null;
     }
   }
 
+  /// Ancien nom de [rough].
+  Future<PunchPosition?> roughPosition() => rough();
+
+  /// Recherche complète pour un pointage : revient toujours, en ~20 s au plus une fois l'accès donné.
+  Future<LocateResult> locate({void Function(PunchPosition)? onProgress}) =>
+      locatePosition(this, onProgress: onProgress);
+
   /// Position actuelle, ou null (GPS éteint, refusé ou trop lent) : le pointage est alors signalé.
-  Future<PunchPosition?> position({Duration timeout = const Duration(seconds: 12)}) async {
-    try {
-      if (!await Geolocator.isLocationServiceEnabled()) return null;
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
-      if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) return null;
-      final p = await Geolocator.getCurrentPosition(
-        locationSettings: LocationSettings(accuracy: LocationAccuracy.high, timeLimit: timeout),
-      );
-      return PunchPosition(lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, mocked: p.isMocked);
-    } catch (_) {
-      return null;
-    }
-  }
+  Future<PunchPosition?> position() async => (await locate()).position;
 
   // ---------------------------------------------------------------- téléphone
 
@@ -168,13 +179,13 @@ class DemoPunchDevice extends PunchDevice {
   Future<bool> hasFingerprint() async => true;
   @override
   Future<bool> fingerprint(String reason) async => true;
+  static const _shop = PunchPosition(lat: -10.7167, lng: 25.4667, accuracy: 8);
   @override
-  Future<PunchPosition?> position({Duration timeout = Duration.zero}) async =>
-      const PunchPosition(lat: -10.7167, lng: 25.4667, accuracy: 8);
+  Future<LocationIssue?> access() async => null;
   @override
-  Future<LocationIssue?> locationAccess() async => null;
+  Future<({PunchPosition position, DateTime at})?> lastKnown() async => (position: _shop, at: DateTime.now());
   @override
-  Stream<PunchPosition> watchPosition() => Stream.value(const PunchPosition(lat: -10.7167, lng: 25.4667, accuracy: 8));
+  Stream<PunchPosition> fixes() => Stream.value(_shop);
   @override
-  Future<PunchPosition?> roughPosition() => position();
+  Future<PunchPosition?> rough() async => _shop;
 }
