@@ -1,11 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:local_auth/local_auth.dart';
 
 import '../models/models.dart';
 
@@ -99,27 +97,6 @@ class PunchDevice {
   Future<void> write(String key, String value) => _storage.write(key: key, value: value);
   Future<void> delete(String key) => _storage.delete(key: key);
 
-  /// L'empreinte n'existe que dans l'application installée, pas dans le navigateur.
-  bool get supportsPhonePunch => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-
-  Future<bool> hasFingerprint() async {
-    if (!supportsPhonePunch) return false;
-    try {
-      return (await LocalAuthentication().getAvailableBiometrics()).isNotEmpty;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// Demande le doigt du propriétaire du téléphone. Faux s'il est refusé ou annulé.
-  Future<bool> fingerprint(String reason) async {
-    try {
-      return await LocalAuthentication().authenticate(localizedReason: reason, biometricOnly: true);
-    } catch (_) {
-      return false;
-    }
-  }
-
   /// Accès à la position, demandé si besoin ; null s'il est permis (ou s'il sera demandé par le navigateur).
   Future<LocationProblem?> locationAccess() async {
     if (_insecureWeb) return (issue: LocationIssue.insecure, detail: Uri.base.origin);
@@ -203,21 +180,6 @@ class PunchDevice {
     }
   }
 
-  // ---------------------------------------------------------------- téléphone
-
-  /// Identifiant de cette installation, créé une seule fois.
-  Future<String> installId() async {
-    final existing = await read('installId');
-    if (existing != null) return existing;
-    final random = Random.secure();
-    final id = List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
-    await write('installId', id);
-    return id;
-  }
-
-  Future<String?> phoneKey(String uid) => read('phoneKey_$uid');
-  Future<void> savePhoneKey(String uid, String key) => write('phoneKey_$uid', key);
-
   // ---------------------------------------------------------------- tablette
 
   Future<TabletRegistration?> tablet() async {
@@ -247,7 +209,7 @@ class PunchDevice {
   Future<void> cacheTeam(List<TeamMember> team) => write('team', jsonEncode([for (final m in team) m.toMap()]));
 }
 
-/// Mode test : tout est en mémoire, la position est celle de la boutique et l'empreinte réussit.
+/// Mode test : tout est en mémoire, la position est celle de la boutique.
 class DemoPunchDevice extends PunchDevice {
   DemoPunchDevice(Map<String, String> initial) : _values = {...initial};
 
@@ -259,12 +221,6 @@ class DemoPunchDevice extends PunchDevice {
   Future<void> write(String key, String value) async => _values[key] = value;
   @override
   Future<void> delete(String key) async => _values.remove(key);
-  @override
-  bool get supportsPhonePunch => true;
-  @override
-  Future<bool> hasFingerprint() async => true;
-  @override
-  Future<bool> fingerprint(String reason) async => true;
   @override
   Future<PunchPosition?> position({Duration timeout = Duration.zero}) async =>
       const PunchPosition(lat: -10.7167, lng: 25.4667, accuracy: 8);
@@ -312,6 +268,11 @@ class PositionTracker {
   Timer? _timer;
   bool _running = false;
   int _pending = 0;
+  Future<void> _access = Future.value();
+
+  /// Terminé quand la personne a répondu à la demande d'accès à la position : Android n'accepte pas
+  /// deux demandes à la fois, la caméra attend donc celle-ci.
+  Future<void> get accessAnswered => _access;
 
   PunchPosition? get fresh {
     final at = _foundAt;
@@ -324,7 +285,9 @@ class PositionTracker {
     if (_running || (current != null && current.accuracy <= goodEnough)) return;
     _running = true;
     state.value = PositionState(position: current, searching: true);
-    final problem = await _device.locationAccess();
+    final access = _device.locationAccess();
+    _access = access.then((_) {});
+    final problem = await access;
     if (!_running) return;
     if (problem != null) return _fail(problem, stop: true);
     _timer = Timer(searchFor, stop);
@@ -371,7 +334,7 @@ class PositionTracker {
   }
 
   /// La meilleure position, en attendant au plus [wait] si on n'en a pas encore ; null sinon.
-  Future<PunchPosition?> best({Duration wait = const Duration(seconds: 10)}) async {
+  Future<PunchPosition?> best({Duration wait = const Duration(seconds: 3)}) async {
     if (fresh != null) return fresh;
     unawaited(start());
     final found = Completer<void>();

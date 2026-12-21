@@ -1,6 +1,5 @@
 package cd.gestionboutiques.gestion_boutiques
 
-import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.android.FlutterActivity
 
-// Exigé par local_auth pour afficher la demande d'empreinte.
-class MainActivity : FlutterFragmentActivity()
+class MainActivity : FlutterActivity()

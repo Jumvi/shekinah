@@ -182,8 +182,8 @@ double distanceMeters(double lat1, double lng1, double lat2, double lng2) {
 const maxOwnDeviceAccuracy = 150.0;
 
 /// Ce que le responsable devra vérifier pour un pointage depuis son propre appareil : même liste que
-/// punchFlags côté serveur. Rien n'y bloque le pointage, sauf une position simulée ([positionRefusal]).
-List<String> ownDevicePunchFlags(Shop? shop, PunchPosition? p, {required bool hasPhoto}) => [
+/// punchFlags côté serveur. La photo est facultative. Rien n'y bloque le pointage, sauf une position simulée ([positionRefusal]).
+List<String> ownDevicePunchFlags(Shop? shop, PunchPosition? p) => [
       if (p == null)
         'noGps'
       else if (shop != null &&
@@ -192,7 +192,6 @@ List<String> ownDevicePunchFlags(Shop? shop, PunchPosition? p, {required bool ha
         'far',
       if (p != null && p.accuracy > maxOwnDeviceAccuracy) 'imprecise',
       if (p?.mocked ?? false) 'mocked',
-      if (!hasPhoto) 'noPhoto',
     ];
 
 /// Pourquoi ce pointage serait refusé, ou null s'il est permis.

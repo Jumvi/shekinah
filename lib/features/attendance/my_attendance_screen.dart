@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../app/theme.dart';
 import '../../core/attendance.dart';
@@ -24,7 +23,6 @@ class MyAttendanceScreen extends ConsumerStatefulWidget {
 
 class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
   Period month = Period.of(PeriodKind.month);
-  bool busy = false;
 
   String get _home => GoRouterState.of(context).uri.path.startsWith('/seller') ? '/seller' : '/stock';
 
@@ -35,79 +33,6 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
     if (ref.read(meProvider).isStaff) warmUpPunchPosition(ref);
   }
 
-  /// QR de la tablette, puis empreinte. La position est mesurée pendant ce temps.
-  Future<void> _punchWithPhone(UserProfile me, PunchType type) async {
-    final device = ref.read(punchDeviceProvider);
-    final messenger = ScaffoldMessenger.of(context);
-    void say(String text) =>
-        messenger.showSnackBar(SnackBar(content: Text(text), backgroundColor: AppColors.danger));
-
-    setState(() => busy = true);
-    try {
-      // Hors du périmètre, le pointage n'est même pas proposé ; le serveur refuse de toute façon.
-      final position = await device.position();
-      final shop = (ref.read(shopsProvider).valueOrNull ?? const <Shop>[]).where((s) => s.id == me.shopId).firstOrNull;
-      final refusal = positionRefusal(shop, position);
-      if (refusal != null) return say(refusal);
-      String? qr;
-      if (ref.read(isDemoProvider)) {
-        if (!await _explainDemoPunch()) return;
-        final tablet = (await device.tablet())!;
-        qr = tabletQr(tablet.tabletId, tablet.secret, DateTime.now());
-      } else {
-        qr = await Navigator.of(context, rootNavigator: true)
-            .push<String>(MaterialPageRoute(builder: (_) => const _ScanScreen()));
-      }
-      if (qr == null) return;
-      if (!await device.fingerprint('Posez le doigt pour pointer votre ${type.label.toLowerCase()}')) {
-        return say('Empreinte non reconnue : rien n’a été enregistré.');
-      }
-      final key = await device.phoneKey(me.id);
-      if (key == null) return say('Ce téléphone n’est plus lié. Ouvrez « Mon profil ».');
-      final at = DateTime.now();
-      final result = await submitPunch(
-        ref,
-        Punch(
-          uid: me.id,
-          shopId: me.shopId ?? '',
-          type: type,
-          at: at,
-          position: position,
-          qr: qr,
-          signature: signPunch(key, uid: me.id, type: type, at: at, proof: qr),
-        ),
-      );
-      if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          content: PunchResultView(result: result, type: type, at: at, name: me.name),
-          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer'))],
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  /// En mode test, ni caméra ni capteur : on montre les étapes que la vraie application impose.
-  Future<bool> _explainDemoPunch() async =>
-      await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Mode test : étapes simulées'),
-          content: const Text('Dans la vraie application, il faut :\n\n'
-              '1. scanner le QR affiché sur la tablette de la boutique ;\n'
-              '2. poser son doigt sur le téléphone lié à son compte.\n\n'
-              'L’empreinte remplace le code personnel. Le code à 4 chiffres est demandé sur la tablette.'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
-            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Simuler le scan et l’empreinte')),
-          ],
-        ),
-      ) ??
-      false;
-
   @override
   Widget build(BuildContext context) {
     final me = ref.watch(meProvider);
@@ -115,7 +40,6 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
     final settings = ref.watch(attendanceSettingsProvider).valueOrNull ?? const AttendanceSettings();
     final records = ref.watch(attendanceProvider(attendanceQuery(month, uid: me.id)));
     final current = ref.watch(attendanceProvider(attendanceQuery(Period.of(PeriodKind.month), uid: me.id))).valueOrNull;
-    final phoneReady = ref.watch(phoneReadyProvider).valueOrNull ?? false;
     final tablet = ref.watch(thisTabletProvider).valueOrNull;
     final todayKey = shopDay(DateTime.now());
     final today = current?.where((a) => a.day == todayKey).firstOrNull;
@@ -157,40 +81,24 @@ class _MyAttendanceScreenState extends ConsumerState<MyAttendanceScreen> {
               const SizedBox(height: 12),
               if (done)
                 const InfoNote(text: 'Votre journée est complète.', tone: Tone.success)
-              else if (browserPunchAvailable) ...[
-                // Sur son propre appareil : une touche ici, puis « Confirmer » (photo et position jointes).
+              else ...[
+                // Une touche ici, puis « Confirmer ».
                 FilledButton.icon(
                   onPressed: () => showBrowserPunch(context, next),
                   icon: const Icon(Icons.how_to_reg),
                   label: Text('Pointer mon ${next.label.toLowerCase()}'),
                 ),
+                // Arrivée oubliée, ou pointée sur la tablette et pas encore envoyée.
                 if (next == PunchType.arrival)
                   TextButton(
                     onPressed: () => showBrowserPunch(context, PunchType.departure),
                     child: const Text('Pointer mon départ'),
                   ),
                 const Text(
-                  'Une photo et votre position sont jointes au pointage ; votre responsable peut les vérifier.',
+                  'Votre position, et une photo si possible, sont jointes au pointage.',
                   style: TextStyle(color: AppColors.muted, fontSize: 12),
                 ),
-              ] else if (phoneReady) ...[
-                FilledButton.icon(
-                  onPressed: busy ? null : () => _punchWithPhone(me, next),
-                  icon: const Icon(Icons.fingerprint),
-                  label: Text(busy ? 'Pointage en cours…' : 'Pointer mon ${next.label.toLowerCase()}'),
-                ),
-                // Arrivée oubliée, ou pointée sur la tablette et pas encore envoyée.
-                if (next == PunchType.arrival)
-                  TextButton(
-                    onPressed: busy ? null : () => _punchWithPhone(me, PunchType.departure),
-                    child: const Text('Pointer mon départ'),
-                  ),
-              ] else
-                _HowToPunch(
-                  hasCode: me.hasPunchCode,
-                  canLinkHere: ref.watch(punchDeviceProvider).supportsPhonePunch,
-                  onProfile: () => context.push('$_home/profile'),
-                ),
+              ],
             ]),
           ),
         SectionTitle('Mon mois', trailing: MonthPicker(month: month, onChanged: (m) => setState(() => month = m))),
@@ -264,90 +172,6 @@ class MonthPicker extends StatelessWidget {
         tooltip: 'Mois suivant',
         icon: const Icon(Icons.chevron_right),
         onPressed: month.end.isAfter(DateTime.now()) ? null : () => go(1),
-      ),
-    ]);
-  }
-}
-
-class _ScanScreen extends StatefulWidget {
-  const _ScanScreen();
-
-  @override
-  State<_ScanScreen> createState() => _ScanScreenState();
-}
-
-class _ScanScreenState extends State<_ScanScreen> {
-  bool _found = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: appBar('Scanner le QR de la tablette'),
-      body: MobileScanner(
-        onDetect: (capture) {
-          final qr = capture.barcodes.map((b) => b.rawValue ?? '').where((v) => v.startsWith('GB1.')).firstOrNull;
-          if (qr == null || _found) return;
-          _found = true;
-          Navigator.pop(context, qr);
-        },
-        errorBuilder: (_, __) => const Center(
-          child: Padding(
-            padding: EdgeInsets.all(24),
-            child: InfoNote(
-              text: 'Caméra indisponible. Autorisez-la dans les réglages du téléphone, ou pointez sur la tablette.',
-              tone: Tone.danger,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Pas de téléphone lié : comment pointer, étape par étape.
-///
-/// Dans l'application installée, sans téléphone lié : tablette ou empreinte. (Sur le site, voir browser_punch.dart.)
-class _HowToPunch extends StatelessWidget {
-  const _HowToPunch({required this.hasCode, required this.canLinkHere, required this.onProfile});
-
-  final bool hasCode;
-  final bool canLinkHere;
-  final VoidCallback onProfile;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const Text('Comment pointer', style: TextStyle(fontWeight: FontWeight.w700)),
-      const SizedBox(height: 6),
-      Text(hasCode
-          ? '1. Sur la tablette de la boutique : touchez votre nom, puis tapez votre code à 4 chiffres. '
-              'La tablette prend votre photo.'
-          : '1. Sur la tablette de la boutique, avec un code à 4 chiffres : choisissez-le d’abord dans « Mon profil ».'),
-      const SizedBox(height: 4),
-      Text(canLinkHere
-          ? '2. Ou avec ce téléphone : liez-le dans « Mon profil », puis pointez ici avec votre empreinte.'
-          : '2. Ou avec votre téléphone Android : installez l’application, liez le téléphone dans « Mon profil », '
-              'puis pointez avec votre empreinte.'),
-      if (!canLinkHere) ...[
-        const SizedBox(height: 8),
-        const InfoNote(
-            text: 'Sur le site (navigateur), on pointe en deux touches : « Pointer mon arrivée », puis « Confirmer ».',
-            tone: Tone.info),
-      ],
-      const SizedBox(height: 4),
-      const Text(
-          'Pas encore de tablette dans la boutique ? Le propriétaire l’enregistre sur la tablette elle-même : '
-          'Présences › Horaires et emplacements › « Enregistrer cet appareil comme tablette ».',
-          style: TextStyle(color: AppColors.muted, fontSize: 12)),
-      const SizedBox(height: 8),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: OutlinedButton.icon(
-          onPressed: onProfile,
-          icon: const Icon(Icons.person_outline),
-          label: Text(hasCode ? 'Mon profil' : 'Choisir mon code'),
-        ),
       ),
     ]);
   }

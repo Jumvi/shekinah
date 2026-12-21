@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +9,7 @@ import 'package:gestion_boutiques/app/router.dart';
 import 'package:gestion_boutiques/core/attendance.dart';
 import 'package:gestion_boutiques/data/demo_repository.dart';
 import 'package:gestion_boutiques/data/providers.dart';
+import 'package:gestion_boutiques/data/punch_device.dart';
 import 'package:gestion_boutiques/features/attendance/browser_punch.dart';
 import 'package:gestion_boutiques/main.dart';
 import 'package:gestion_boutiques/models/models.dart';
@@ -111,8 +115,9 @@ void main() {
   });
 
   test('son propre appareil : accepté puis vérifié, validé ou refusé par le responsable', () async {
-    final r = DemoRepository();
     final at = DateTime.now();
+    // Données fictives arrêtées avant aujourd'hui : personne n'a encore pointé, quel que soit le jour.
+    final r = DemoRepository(now: shopInstant(shopDay(at), '00:00'));
     final seller = (await r.shopUsers('kolwezi-centre').first).first;
     final shop = (await r.shops().first).firstWhere((s) => s.id == 'kolwezi-centre');
     Punch punch(PunchPosition? position, {PunchType type = PunchType.arrival}) => Punch(
@@ -127,7 +132,7 @@ void main() {
     expect(noGps.flags, ['noGps']);
     // Ordinateur : à 3 km près, loin de la boutique.
     final far = PunchPosition(lat: shop.lat! + 0.01, lng: shop.lng!, accuracy: 3000);
-    expect(ownDevicePunchFlags(shop, far, hasPhoto: true), ['far', 'imprecise']);
+    expect(ownDevicePunchFlags(shop, far), ['far', 'imprecise']);
     final departure = await send(punch(far, type: PunchType.departure));
     expect(departure.accepted, isTrue);
     expect(departure.flags, ['far', 'imprecise']);
@@ -173,8 +178,6 @@ void main() {
   });
 
   testWidgets('son propre appareil : « Pointer mon arrivée », « Confirmer », arrivée enregistrée', (tester) async {
-    forceBrowserPunch = true;
-    addTearDown(() => forceBrowserPunch = false);
     tester.view.physicalSize = const Size(400, 850);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -207,6 +210,35 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('position qui ne répond pas : le pointage part quand même, à l’heure du clic', (tester) async {
+    final repository = _RecordingRepository();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        isDemoProvider.overrideWithValue(true),
+        repositoryProvider.overrideWithValue(repository),
+        punchDeviceProvider.overrideWithValue(_SilentDevice()),
+        meProvider.overrideWithValue(const UserProfile(
+            id: demoUserId, name: 'U', email: '', phone: '', role: Role.seller, shopId: 'kolwezi-centre',
+            homeShopId: 'kolwezi-centre', active: true, permissions: [])),
+      ],
+      child: const MaterialApp(home: BrowserPunchDialog(type: PunchType.arrival)),
+    ));
+    await tester.pump();
+    final before = DateTime.now();
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirmer'));
+    final after = DateTime.now();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.pump(const Duration(seconds: 2));
+    expect(repository.sent, isNull);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(repository.sent, isNotNull, reason: 'trois secondes d’attente au plus');
+    expect(repository.sent!.position, isNull);
+    expect(repository.sent!.at.isBefore(before) || repository.sent!.at.isAfter(after), isFalse);
+    await tester.pump(const Duration(seconds: 11));
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final size in [const Size(400, 850), const Size(820, 1180), const Size(1400, 1000)]) {
     testWidgets('les écrans de présence s’ouvrent en ${size.width.round()} px', (tester) async {
       tester.view.physicalSize = size;
@@ -231,8 +263,8 @@ void main() {
       await open(Role.seller, '/seller/attendance', 'Pointer mon arrivée');
       await tester.tap(find.text('Pointer mon arrivée'));
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.textContaining('Arrivée enregistrée'), findsNothing); // rien avant le scan et l'empreinte
-      await tester.tap(find.text('Simuler le scan et l’empreinte'));
+      expect(find.textContaining('Arrivée enregistrée'), findsNothing); // rien avant « Confirmer »
+      await tester.tap(find.widgetWithText(FilledButton, 'Confirmer'));
       for (var i = 0; i < 4; i++) {
         // La réponse passe par un flux qui se ferme hors de l'horloge simulée.
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
@@ -255,5 +287,23 @@ void main() {
       expect(find.text('5 employés'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
+  }
+}
+
+/// Demande d'accès à la position restée sans réponse.
+class _SilentDevice extends DemoPunchDevice {
+  _SilentDevice() : super(const {});
+
+  @override
+  Future<LocationProblem?> locationAccess() => Completer<LocationProblem?>().future;
+}
+
+class _RecordingRepository extends DemoRepository {
+  Punch? sent;
+
+  @override
+  String declarePunch(Punch p, {required String by, Uint8List? photo, void Function(Object error)? onError}) {
+    sent = p;
+    return super.declarePunch(p, by: by, photo: photo, onError: onError);
   }
 }

@@ -145,7 +145,8 @@ export function punchFlags(c: PunchCheck): {flags: string[]; distance: number | 
   if (c.method === 'browser' && !c.position && !flags.includes('noGps')) flags.push('noGps');
   if (c.position?.mocked) flags.push('mocked');
   if (Math.abs(c.receivedMs - c.atMs) > CLOCK_GAP_MS) flags.push('clock');
-  if ((c.method === 'tablet' || c.method === 'browser') && !c.hasPhoto) flags.push('noPhoto');
+  // Depuis son propre appareil, la photo est facultative.
+  if (c.method === 'tablet' && !c.hasPhoto) flags.push('noPhoto');
   return {flags, distance};
 }
 

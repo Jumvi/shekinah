@@ -1428,7 +1428,7 @@ class Punch {
   final String? tabletId;
   final String? code;
 
-  /// Depuis le navigateur du téléphone : position, photo et code personnel, sans tablette.
+  /// Depuis son propre appareil (application ou site) : position et photo si possible, sans tablette ni code.
   final bool browser;
 
   String get method => browser ? 'browser' : (qr != null ? 'phone' : 'tablet');

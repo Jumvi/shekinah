@@ -246,12 +246,6 @@ final tabletsProvider = StreamProvider.autoDispose<List<AttendanceTablet>>(
 /// Enregistrement de cet appareil comme tablette de pointage, s'il existe.
 final thisTabletProvider = FutureProvider<TabletRegistration?>((ref) => ref.watch(punchDeviceProvider).tablet());
 
-/// Vrai si ce téléphone porte la clé de pointage du compte connecté.
-final phoneReadyProvider = FutureProvider<bool>((ref) async {
-  final me = ref.watch(meProvider);
-  return me.phoneLinked && await ref.watch(punchDeviceProvider).phoneKey(me.id) != null;
-});
-
 final punchPhotoProvider =
     FutureProvider.autoDispose.family<Uint8List?, String>((ref, id) => ref.watch(repositoryProvider).punchPhoto(id));
 

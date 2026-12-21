@@ -900,10 +900,6 @@ class Repository {
 
   Future<void> setPunchCode(String code) => _call('setPunchCode', {'code': code});
 
-  /// Lie ce téléphone au compte et rend la clé qui signera ses pointages.
-  Future<String> linkPhone(String installId) async =>
-      (await _call('linkPhone', {'installId': installId}))['key'] as String;
-
   Future<void> unlinkPhone(String uid) => _call('unlinkPhone', {'uid': uid});
 
   Future<({String tabletId, String secret})> registerTablet(String shopId, String name) async {

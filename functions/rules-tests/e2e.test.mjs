@@ -84,7 +84,7 @@ test('son propre appareil : sans code, accepté même sans position ni photo, et
   assert.equal(ok, true);
   const p = await waitFor('attendancePunches/nav-ok', (d) => d.applied === true);
   assert.equal(p.result, 'accepted', `pointage refusé : ${p.reason}`);
-  assert.deepEqual([...p.flags].sort(), ['far', 'imprecise', 'noPhoto']);
+  assert.deepEqual([...p.flags].sort(), ['far', 'imprecise']);
   const a = await waitFor(`attendance/nav_${day}`, (d) => d.checkIn instanceof Date);
   assert.equal(a.in.method, 'browser');
   assert.equal(a.reviewed, false, 'à vérifier par le responsable');
@@ -95,7 +95,7 @@ test('son propre appareil : sans code, accepté même sans position ni photo, et
   }, 'create');
   const out = await waitFor('attendancePunches/nav-out', (d) => d.applied === true);
   assert.equal(out.result, 'accepted', `départ refusé : ${out.reason}`);
-  assert.deepEqual(out.flags, ['noGps', 'noPhoto']);
+  assert.deepEqual(out.flags, ['noGps']);
 });
 
 test('arrivée acceptée : la caisse s’ouvre et la vente sort du stock', async () => {

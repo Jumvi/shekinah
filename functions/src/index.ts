@@ -1051,8 +1051,8 @@ export const onPunchCreated = onDocumentCreated('attendancePunches/{punchId}', a
   if (!snap) return;
   const method = snap.get('method');
   const tabletId = method === 'phone' ? attendance.parseQr(snap.get('qr'))?.tabletId : snap.get('tabletId');
-  // Depuis son propre appareil (navigateur), pas de tablette : le compte connecté dit qui pointe ; la position
-  // et la photo sont jointes, et ce qui manque est signalé au responsable au lieu de bloquer.
+  // Depuis son propre appareil (application ou site), pas de tablette : le compte connecté dit qui pointe ; la position
+  // et la photo sont jointes si possible ; une position manquante est signalée au responsable au lieu de bloquer.
   const tablet = method === 'browser' ? null : await loadTablet(tabletId);
 
   await db.runTransaction(async (tx) => {

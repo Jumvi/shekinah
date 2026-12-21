@@ -27,7 +27,7 @@ lib/
     seller/                  caisse et écrans du vendeur
     stock/                   écrans du gérant et du magasinier
     common/                  dépenses (partagées)
-    profile/                 profil, photo, code de pointage, téléphone lié
+    profile/                 profil, photo, code de pointage
     attendance/              présences : ma présence, tablette, équipe, horaires
 functions/                   Cloud Functions TypeScript (stock, coût moyen, bénéfice, demandes, comptes)
 firestore.rules              sécurité par rôle
@@ -242,13 +242,16 @@ et le rayon sont rappelés ; une position GPS à plus de 50 m près demande conf
 
 | | Étapes | Vérifié par le serveur |
 | --- | --- | --- |
-| Téléphone (application Android) | scanner le QR de la tablette, puis empreinte | QR signé, changé toutes les 30 s ; clé du téléphone lié (un par personne) |
+| Son appareil (application ou site) | « Pointer mon arrivée », puis « Confirmer » | compte connecté ; heure du clic, position et photo jointes si possible, sans bloquer |
 | Tablette | son nom, son code à 4 chiffres, photo | clé de la tablette ; code, bloqué 15 min après 5 erreurs |
 
-L'application déclare (`attendancePunches`), `onPunchCreated` vérifie et tient `attendance`. Sont refusés : hors du
-rayon, sans position GPS (boutique placée sur la carte), position simulée, code faux, seconde arrivée, départ avant
-l'arrivée. Sont acceptés mais « à vérifier » : plus de 10 minutes d'écart avec l'heure du serveur (donc aussi un
-pointage hors ligne envoyé plus tard), photo manquante. Une correction demande un motif et garde les anciennes valeurs.
+Le serveur accepte encore le QR de la tablette avec empreinte (méthode `phone`), pour les applications pas encore à jour.
+
+L'application déclare (`attendancePunches`), `onPunchCreated` vérifie et tient `attendance`. Sont refusés : position
+simulée, code faux, seconde arrivée, départ avant l'arrivée ; et sur la tablette, hors du rayon ou sans position GPS
+(boutique placée sur la carte). Sont acceptés mais « à vérifier » : depuis son appareil, position absente, lointaine ou
+imprécise ; plus de 10 minutes d'écart avec l'heure du serveur (donc aussi un pointage hors ligne envoyé plus tard) ;
+photo manquante sur la tablette. Une correction demande un motif et garde les anciennes valeurs.
 Les présences ne changent ni les salaires ni le bénéfice.
 
 Les calculs existent en deux langages, à changer ensemble : `functions/src/attendance.ts` et `lib/core/attendance.dart`.

@@ -27,13 +27,11 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Scanner le QR de pointage et prendre la photo de profil.</string>
+	<string>Prendre la photo de pointage et la photo de profil.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choisir une photo de produit ou de profil.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Vérifier que le pointage est fait à la boutique.</string>
-	<key>NSFaceIDUsageDescription</key>
-	<string>Confirmer votre identité au moment du pointage.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

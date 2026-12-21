@@ -10,7 +10,6 @@ import '../../core/responsive.dart';
 import '../../core/widgets.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
-import '../attendance/browser_punch.dart';
 
 /// Photo d'un membre de l'équipe, ou son initiale.
 class UserAvatar extends ConsumerWidget {
@@ -136,23 +135,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     }
   }
 
-  Future<void> _linkPhone(UserProfile me) async {
-    if (!await confirmPassword(context, ref) || !mounted) return;
-    final device = ref.read(punchDeviceProvider);
-    if (!await device.fingerprint('Posez le doigt pour lier ce téléphone à votre compte') || !mounted) return;
-    await _run(() async {
-      final key = await ref.read(repositoryProvider).linkPhone(await device.installId());
-      await device.savePhoneKey(me.id, key);
-      ref.invalidate(phoneReadyProvider);
-    }, 'Téléphone lié : vous pouvez pointer avec votre empreinte.');
-  }
-
   @override
   Widget build(BuildContext context) {
     final me = ref.watch(meProvider);
     final names = ref.watch(shopNamesProvider);
-    final device = ref.watch(punchDeviceProvider);
-    final phoneReady = ref.watch(phoneReadyProvider).valueOrNull ?? false;
     final canPunch = me.isStaff || ref.watch(isDemoProvider);
 
     return Scaffold(
@@ -213,43 +199,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             const SectionTitle('Pointer mes présences'),
             Card(
               child: Column(children: [
-                if (browserPunchAvailable) ...[
-                  const ListTile(
-                    leading: Icon(Icons.how_to_reg_outlined, color: AppColors.navy),
-                    title: Text('Sur ce téléphone ou cet ordinateur', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: Text('Rien à préparer : Présence › « Pointer mon arrivée », puis « Confirmer ». '
-                        'Pas de code à taper.'),
-                  ),
-                  const Divider(),
-                ],
-                ListTile(
-                  leading: const Icon(Icons.fingerprint, color: AppColors.navy),
-                  title: const Text('Avec mon téléphone', style: TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text(phoneReady
-                      ? 'Ce téléphone est lié à votre compte.'
-                      : me.phoneLinked
-                          ? 'Un autre appareil est lié. S’il est perdu, demandez au propriétaire de le retirer.'
-                          : device.supportsPhonePunch
-                              ? 'QR de la tablette, puis votre empreinte.'
-                              : 'Installez l’application Android sur votre téléphone pour utiliser l’empreinte.'),
-                  trailing: phoneReady
-                      ? const Icon(Icons.check_circle, color: AppColors.success)
-                      : device.supportsPhonePunch
-                          ? TextButton(
-                              onPressed: _busy
-                                  ? null
-                                  : () async {
-                                      if (await device.hasFingerprint()) {
-                                        await _linkPhone(me);
-                                      } else if (context.mounted) {
-                                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                                            content: Text('Aucune empreinte sur ce téléphone. Ajoutez la vôtre dans les '
-                                                'réglages Android, ou pointez sur la tablette avec votre code.')));
-                                      }
-                                    },
-                              child: const Text('Lier'),
-                            )
-                          : null,
+                const ListTile(
+                  leading: Icon(Icons.how_to_reg_outlined, color: AppColors.navy),
+                  title: Text('Sur ce téléphone ou cet ordinateur', style: TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text('Rien à préparer : Présence › « Pointer mon arrivée », puis « Confirmer ». '
+                      'Pas de code à taper.'),
                 ),
                 const Divider(),
                 ListTile(
@@ -262,8 +216,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ]),
             ),
             const InfoNote(
-              text: 'Votre position et votre photo sont enregistrées au moment du pointage seulement. '
-                  'Les photos de pointage sont supprimées après 60 jours. Votre empreinte ne quitte jamais votre téléphone.',
+              text: 'Votre position, et votre photo si elle est prise, sont enregistrées au moment du pointage seulement. '
+                  'Les photos de pointage sont supprimées après 60 jours.',
             ),
           ],
         ]),

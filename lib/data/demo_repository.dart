@@ -21,9 +21,8 @@ const demoUserId = 'demo';
 /// Code de toute l'équipe fictive ; le compte test peut changer le sien dans « Mon profil ».
 const demoPunchCode = '4821';
 
-/// En mode test, l'appareil sert à la fois de téléphone lié et de tablette enregistrée.
+/// En mode test, l'appareil sert aussi de tablette enregistrée.
 PunchDevice demoPunchDevice() => DemoPunchDevice({
-      'phoneKey_$demoUserId': 'demo',
       'tablet': '{"tabletId":"demo","secret":"demo","shopId":"kolwezi-centre"}',
     });
 
@@ -1027,12 +1026,6 @@ class DemoRepository implements Repository {
   }
 
   @override
-  Future<String> linkPhone(String installId) async {
-    await _updateUser(demoUserId, phoneLinked: true);
-    return 'demo';
-  }
-
-  @override
   Future<void> unlinkPhone(String uid) => _updateUser(uid, phoneLinked: false);
 
   void _addUser(String name, String email, Role role, String? shopId,
@@ -1222,9 +1215,8 @@ class DemoRepository implements Repository {
                 : p.browser
                     ? ((p.position?.mocked ?? false) ? positionRefusal(shop, p.position) : null)
                     : positionRefusal(shop, p.position);
-    // Le mode test n'ouvre pas la caméra : on fait comme si la photo avait été prise.
     final flags = p.browser
-        ? ownDevicePunchFlags(shop, p.position, hasPhoto: true)
+        ? ownDevicePunchFlags(shop, p.position)
         : [if (p.position == null) 'noGps', if (p.method != 'phone' && photo == null) 'noPhoto'];
     _change(() {
       if (photo != null) _punchPhotos[id] = photo;

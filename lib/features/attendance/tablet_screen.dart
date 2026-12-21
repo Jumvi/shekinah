@@ -71,7 +71,9 @@ class _TabletScreenState extends ConsumerState<TabletScreen> {
             padding: const EdgeInsets.all(20),
             child: Column(children: [
               const Text('Avec mon téléphone', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-              const Text('« Ma présence », puis scannez ce code', style: TextStyle(color: AppColors.muted)),
+              const Text('Application à jour : pointez directement dans « Ma présence ».\n'
+                  'Ancienne version : scannez ce code.',
+                  textAlign: TextAlign.center, style: TextStyle(color: AppColors.muted)),
               const SizedBox(height: 12),
               _RotatingQr(t),
             ]),
